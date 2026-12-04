@@ -2,27 +2,108 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="icon" href="/favicon.svg">
   <title>It's Horrible — p5.js Volumetric GLSL</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <script src="/vendor/p5.min.js"></script>
   <style>
-    body { margin: 0; overflow: hidden; background: #000; font-family: system-ui, sans-serif; }
+    html, body {
+      margin: 0; overflow: hidden; background: #000;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      width: 100%; height: 100%; height: 100dvh;
+      position: fixed; inset: 0;
+      touch-action: none; overscroll-behavior: none;
+      -webkit-user-select: none; user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas { position: fixed; inset: 0; width: 100% !important; height: 100% !important; display: block; touch-action: none; }
     #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
-    #lyric { position: absolute; bottom: 12%; left: 50%; transform: translateX(-50%); color: #e8d5a3; font-size: clamp(1.4rem, 4vw, 2.8rem); text-align: center; text-shadow: 0 2px 16px #000; font-style: italic; opacity: 0; transition: opacity 0.4s; max-width: 80%; }
+
+    #lyric {
+      position: absolute; left: 50%; transform: translateX(-50%);
+      bottom: calc(14% + env(safe-area-inset-bottom, 0px));
+      color: #e8d5a3; font-size: clamp(1.15rem, 5.5vw, 2.8rem);
+      text-align: center; text-shadow: 0 2px 16px #000, 0 0 2px rgba(0,0,0,.6);
+      font-style: italic; opacity: 0; transition: opacity .4s;
+      max-width: min(90%, 40rem); padding: 0 1rem; line-height: 1.3;
+    }
     #lyric.show { opacity: 1; }
     #lyric em { color: #ffcc66; font-weight: 600; }
-    #hint { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); color: #aaa; font-size: 1.1rem; opacity: 0.7; }
-    #play { position: absolute; bottom: 24px; right: 24px; width: 56px; height: 56px; border-radius: 50%; border: none; background: rgba(0,0,0,0.55); color: #fff; font-size: 1.4rem; cursor: pointer; pointer-events: auto; }
-    #progress { position: absolute; bottom: 0; left: 0; right: 0; height: 4px; background: rgba(255,255,255,0.15); }
-    #progress > div { height: 100%; background: #e8d5a3; width: 0%; }
+
+    /* ---- minimal, monochrome, auto-hiding controls ---- */
+    #controls { position: absolute; inset: 0; pointer-events: none; opacity: 1; transition: opacity .25s ease; }
+    #controls.hide { opacity: 0; transition: opacity .7s ease; }
+    #play {
+      position: absolute;
+      right: calc(16px + env(safe-area-inset-right, 0px));
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      width: 44px; height: 44px; padding: 0; border-radius: 50%;
+      border: 1px solid rgba(255,255,255,.14);
+      background: rgba(255,255,255,.06);
+      -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+      color: rgba(255,255,255,.72);
+      display: grid; place-items: center; cursor: pointer; pointer-events: auto;
+      outline: none; -webkit-appearance: none; appearance: none;
+      transition: background .2s, border-color .2s;
+    }
+    #play:hover { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.22); }
+    #controls.hide #play { pointer-events: none; }
+    #play svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
+    #play .i-pause { display: none; }
+    #play.is-playing .i-pause { display: block; }
+    #play.is-playing .i-play { display: none; }
+    #progress {
+      position: absolute; left: 0; right: 0; height: 2px;
+      bottom: env(safe-area-inset-bottom, 0px);
+      background: rgba(255,255,255,.10);
+    }
+    #progress > div { height: 100%; width: 0%; background: rgba(255,255,255,.45); }
+
+    /* ---- first-start overlay (same monochrome language) ---- */
+    #start {
+      position: absolute; inset: 0; z-index: 20; pointer-events: auto; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem;
+      background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,.28) 0%, rgba(0,0,0,.72) 100%);
+      color: rgba(255,255,255,.82); text-align: center;
+      padding: max(1.5rem, env(safe-area-inset-top, 0px)) max(1.5rem, env(safe-area-inset-right, 0px)) max(1.5rem, env(safe-area-inset-bottom, 0px)) max(1.5rem, env(safe-area-inset-left, 0px));
+      transition: opacity .5s ease;
+    }
+    #start.hidden { opacity: 0; pointer-events: none; }
+    #start.gone { display: none; }
+    #start .ring {
+      width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
+      border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.06);
+      -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    }
+    #start .ring svg { width: 26px; height: 26px; fill: none; stroke: rgba(255,255,255,.85); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; margin-left: 2px; }
+    #start h1 { margin: 0; font-weight: 300; letter-spacing: .12em; text-transform: uppercase; font-size: clamp(1rem, 4.4vw, 1.4rem); }
+    #start p { margin: 0; font-size: clamp(.78rem, 3vw, .9rem); letter-spacing: .22em; text-transform: uppercase; color: rgba(255,255,255,.5); }
+    #start small { font-size: clamp(.7rem, 2.6vw, .8rem); letter-spacing: .08em; color: rgba(255,255,255,.32); }
   </style>
 </head>
 <body>
   <div id="ui">
     <div id="lyric"></div>
-    <div id="hint">Move mouse for parallax · Click to burst</div>
-    <button id="play">▶</button>
-    <div id="progress"><div></div></div>
+    <div id="controls" class="hide">
+      <button id="play" type="button" aria-label="Play">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path class="i-play" d="M8.5 5.8 L18 12 L8.5 18.2 Z"/>
+          <g class="i-pause"><path d="M9 6.5 V17.5"/><path d="M15 6.5 V17.5"/></g>
+        </svg>
+      </button>
+      <div id="progress"><div></div></div>
+    </div>
+    <div id="start" role="button" tabindex="0" aria-label="Tap to play">
+      <div class="ring"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.8 L18 12 L8.5 18.2 Z"/></svg></div>
+      <h1>It's Horrible</h1>
+      <p id="startLabel">Tap to play</p>
+      <small>move or tilt for depth</small>
+    </div>
   </div>
+
   <script>
     const DURATION = 40.92;
     const SHOTS = [
@@ -43,194 +124,501 @@
     ];
     const ENERGY = [0,0.227,0.164,0.325,0.225,0.164,0.362,0.17,0.216,0.157,0.223,0.25,0.254,0.37,0.332,0.192,0.174,0.201,0.236,0.272,0.349,0.3,0.144,0.178,0.169,0.225,0.219,0.352,0.418,0.377,0.366,0.295,0.291,0.222,0.387,0.328,0.29,0.362,0.215,0.266,0.259,0.446,0.397,0.34,0.386,0.278,0.372,0.198,0.384,0.361,0.227,0.364,0.24,0.238,0.232,0.359,0.707,0.421,0.321,0.342,0.254,0.233,0.203,0.712,0.617,0.606,0.514,0.413,0.923,0.349,0.831,0.681,0.6,0.57,0.529,1,0.367,0.308,0.09,0.038,0.021,0];
 
-    function shotAt(t) {
-      for (let i = SHOTS.length - 1; i >= 0; i--) if (t >= SHOTS[i].t0) return SHOTS[i];
-      return SHOTS[0];
-    }
+    // Layer assets. wide-bg.jpg = the photo with the bench removed (inpainted),
+    // chair.png = the bench cut-out (RGBA), depth.png = packed depth (R: background depth, G: original depth).
+    const IMG_W = 1792, IMG_H = 1008;
+    const CHAIR_RECT = [620, 465, 584, 335];            // x, y, w, h of chair.png inside the 1792x1008 plate
+    const PAN_UNIT = 0.0105;                             // shot x/y tracks are in "percent-ish" units -> image fraction
+    const BASE_OVERSCAN = 1.10;                          // extra zoom so pans/parallax never reveal the edge
+
+    const q = new URLSearchParams(location.search);
+    const FIXED_RES = q.has('fixed');                   // disable adaptive resolution (used for test captures)
+    const MANUAL = q.has('manual');                     // deterministic stepping hook for test captures
+
+    function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); }
+    function shotAt(t) { for (let i = SHOTS.length - 1; i >= 0; i--) if (t >= SHOTS[i].t0) return SHOTS[i]; return SHOTS[0]; }
     function energyAt(t) {
       const i = t / 0.5;
-      const a = Math.max(0, Math.min(ENERGY.length - 1, Math.floor(i)));
-      const b = Math.min(ENERGY.length - 1, a + 1);
-      const u = Math.min(1, Math.max(0, i - Math.floor(i)));
+      const a = clamp(Math.floor(i), 0, ENERGY.length - 1), b = Math.min(ENERGY.length - 1, a + 1);
+      const u = clamp(i - Math.floor(i), 0, 1);
       return ENERGY[a] * (1 - u) + ENERGY[b] * u;
     }
-    function smoothstep(u) { const x = Math.min(1, Math.max(0, u)); return x * x * (3 - 2 * x); }
+    function isUiTarget(el) { return !!(el && el.closest && (el.closest('#play') || el.closest('#start'))); }
 
-    let plate, volShader, audio, playing = false, started = false;
-    let lyricEl, progressEl, playBtn, hintEl;
-    let camX = 0, camY = 0, camZ = 0;
-    let targetX = 0, targetY = 0;
-    let rainLevel = 0.5, frost = 0, burst = 0, energy = 0;
+    let bgImg, depthImg, chairImg, volShader, audio;
+    let playing = false, started = false, starting = false;
+    let lyricEl, progressEl, playBtn, startEl, startLabel, ctrlEl;
 
+    // camera state (smoothed)
+    const cam = { x: 0, y: 0, zoom: 1.0 };
+    let targetX = 0, targetY = 0, ptrX = 0, ptrY = 0;      // pointer [-1,1], target + smoothed
+    let tiltTX = 0, tiltTY = 0, tiltX = 0, tiltY = 0;      // device tilt [-1,1]
+    let rainLevel = 0.5, frost = 0, burst = 0, burstU = 0.5, burstV = 0.5, energy = 0;
+    let dens = 1, frameCounter = 0, dtAcc = 0, lastAdapt = 0;
+    let manualT = 0, manualClock = 0;
+
+    // ---------------------------------------------------------------- shader
     const vertSrc = `
+      #ifdef GL_ES
+      precision mediump float;
+      #endif
       attribute vec3 aPosition;
       attribute vec2 aTexCoord;
       varying vec2 vTexCoord;
       void main() {
-        vTexCoord = aTexCoord;
-        gl_Position = vec4(aPosition, 1.0);
+        // p5 aTexCoord origin is bottom-left; flip so (0,0) is the top-left of the photo.
+        vTexCoord = vec2(aTexCoord.x, 1.0 - aTexCoord.y);
+        // p5 rect geometry spans 0..1 -> full-screen clip-space quad.
+        gl_Position = vec4(aPosition.xy * 2.0 - 1.0, 0.0, 1.0);
       }
     `;
 
     const fragSrc = `
+      #ifdef GL_ES
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
       precision highp float;
+      #else
+      precision mediump float;
+      #endif
+      #endif
       varying vec2 vTexCoord;
-      uniform sampler2D uPlate;
-      uniform float uTime;
-      uniform float uRain;
-      uniform float uFrost;
-      uniform float uEnergy;
-      uniform vec2 uMouse;
-      uniform float uBurst;
-      uniform vec2 uResolution;
+      uniform sampler2D uBg;       // photo without the bench
+      uniform sampler2D uDepth;    // R: bg depth (near=1), G: original depth
+      uniform sampler2D uChair;    // bench cut-out, premultiplied alpha
+      uniform vec4 uRect;          // chair rect in image uv (x,y,w,h)
+      uniform vec2 uCover;         // visible fraction of the plate (cover-fit)
+      uniform vec2 uCenter;        // camera centre in image uv
+      uniform float uZoom;
+      uniform vec2 uT;             // camera translation driving parallax
+      uniform float uTime, uRain, uFrost, uEnergy, uBurst;
+      uniform vec2 uBurstPos;
+      uniform vec2 uRes;
+
+      const float ASPECT_IMG = 1.7778;
+      const float KD = 0.80;       // background depth parallax strength
+      const float KC = 0.98;       // chair layer parallax (nearer than everything behind it)
+      const vec2 LAMP1 = vec2(0.262, 0.083);
+      const vec2 LAMP2 = vec2(0.405, 0.297);
+      const vec2 LAMP3 = vec2(0.437, 0.347);
+      const vec2 LAMP4 = vec2(0.630, 0.314);
+      const float FEET_Y = 0.781;
 
       float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
       }
-
       float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
+        vec2 i = floor(p), f = fract(p);
         f = f * f * (3.0 - 2.0 * f);
-        float a = hash(i);
-        float b = hash(i + vec2(1.0, 0.0));
-        float c = hash(i + vec2(0.0, 1.0));
-        float d = hash(i + vec2(1.0, 1.0));
-        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                   mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
       }
 
-      vec3 volumetric(vec2 uv, vec3 base) {
-        float density = 0.0;
-        float rainAcc = 0.0;
-        vec2 wind = vec2(0.12, -1.0) * uTime * (0.6 + uRain);
-        for (int i = 0; i < 16; i++) {
-          float z = float(i) * 0.07;
-          vec2 p = uv * vec2(1.4, 2.8) + wind * z + vec2(sin(z * 4.0 + uTime), 0.0) * 0.03;
-          float n = noise(p * 60.0 + vec2(0.0, uTime * 3.0 * uRain));
-          float drop = smoothstep(0.88, 0.97, n) * (1.0 - z * 0.6);
-          rainAcc += drop * uRain;
-          density += exp(-z * 3.5) * uRain * 0.035;
-        }
+      vec4 chairTex(vec2 uv) {
+        vec2 c = (uv - uRect.xy) / uRect.zw;
+        vec2 inside = step(vec2(0.0), c) * step(c, vec2(1.0));
+        return texture2D(uChair, clamp(c, 0.0, 1.0)) * (inside.x * inside.y);
+      }
 
-        vec2 lampL = uv - vec2(0.22, 0.38);
-        vec2 lampR = uv - vec2(0.78, 0.36);
-        float rays = exp(-dot(lampL, lampL) * 9.0) + exp(-dot(lampR, lampR) * 8.0);
-        rays *= (0.4 + uEnergy * 1.2) * (1.0 - uFrost);
+      float lampGlow(vec2 uv, vec2 lp, float k, float tight) {
+        vec2 d = (uv - lp) * vec2(ASPECT_IMG, 1.0);
+        float r2 = dot(d, d);
+        return k * (exp(-r2 * tight) + 0.35 * exp(-r2 * tight * 0.1));
+      }
+      float lampRays(vec2 uv, vec2 lp, float k) {
+        vec2 d = (uv - lp) * vec2(ASPECT_IMG, 1.0);
+        float r = length(d) + 1e-3;
+        float ang = atan(d.y, d.x);
+        float n = noise(vec2(ang * 5.0 + uTime * 0.06, 0.7)) * 0.65 + noise(vec2(ang * 13.0 - uTime * 0.05, 3.1)) * 0.35;
+        return k * pow(n, 1.7) * exp(-r * 2.6) * smoothstep(0.0, 0.05, r);
+      }
 
-        float frostN = noise(uv * 30.0 + uTime * 0.05);
-        float frostA = uFrost * (0.25 + frostN * 0.25);
-
-        vec3 col = base;
-        col = mix(col, vec3(0.72, 0.8, 0.9), frostA * 0.55);
-        col += vec3(0.85, 0.92, 1.0) * rainAcc * 0.45;
-        col += vec3(1.0, 0.82, 0.45) * rays * 0.55;
-        col = mix(col, col * 0.65 + vec3(0.08, 0.1, 0.14), density);
-        col += vec3(1.0, 0.9, 0.65) * uBurst * 0.4;
-
-        float vig = smoothstep(1.15, 0.35, length(uv - 0.5));
-        col *= vig;
-        return col;
+      // one sheet of rain streaks in height-normalised screen space
+      float rainLayer(vec2 qq, float sc, float speed, float seed, float spars, float thick) {
+        vec2 p = vec2(qq.x * sc + qq.y * sc * 0.06, qq.y * sc * 0.2 - uTime * speed);
+        vec2 id = floor(p);
+        vec2 f = fract(p);
+        float on = step(1.0 - spars, hash(id + seed * 17.0));
+        float xo = 0.2 + 0.6 * hash(id.yx * 1.7 + seed);
+        float line = 1.0 - smoothstep(0.0, thick, abs(f.x - xo));
+        float tail = f.y * f.y;
+        return on * line * tail;
       }
 
       void main() {
-        vec2 uv = vTexCoord;
-        uv.x += (uMouse.x - 0.5) * 0.018 * (1.0 - uv.y * 0.6);
-        uv.y += (uMouse.y - 0.5) * 0.012;
+        vec2 s = vTexCoord;
+        float aspect = uRes.x / max(uRes.y, 1.0);
+        vec2 uv0 = uCenter + (s - 0.5) * (uCover / uZoom);
 
-        vec3 plateCol = texture2D(uPlate, uv).rgb;
-        vec3 finalCol = volumetric(uv, plateCol);
-        gl_FragColor = vec4(finalCol, 1.0);
+        // ---- background: photo with per-pixel depth parallax ----
+        float d = texture2D(uDepth, uv0).r;
+        vec2 uvB = uv0 + uT * (KD * d);
+        d = texture2D(uDepth, uvB).r;
+        uvB = uv0 + uT * (KD * d);
+        d = texture2D(uDepth, uvB).r;
+        vec3 col = texture2D(uBg, uvB).rgb;
+
+        // ---- chair layer: its own, much stronger parallax + relief from the depth map ----
+        vec2 uvC = uv0 + uT * KC;
+        float dO = texture2D(uDepth, uvC).g;
+        uvC = uv0 + uT * (KC + (dO - 0.55) * 0.55);
+        vec4 ch = chairTex(uvC);
+
+        float rainK = clamp(uRain, 0.0, 1.0);
+
+        // ---- volumetric fog between the background and the chair (deeper = hazier) ----
+        float fogN = noise(uvB * vec2(5.0, 3.2) + vec2(uTime * 0.02, 0.0)) * 0.6
+                   + noise(uvB * vec2(12.0, 7.0) - vec2(uTime * 0.035, 0.0)) * 0.4;
+        float fogAmt = clamp((1.0 - d * 1.15), 0.0, 1.0) * (0.05 + rainK * 0.15) * (0.55 + 0.9 * fogN);
+        vec3 fogCol = vec3(0.50, 0.55, 0.61);
+
+        // lamp glow + god rays live in image space, so they track the lamps through the camera moves
+        float en = 0.45 + uEnergy * 1.1;
+        float glow = lampGlow(uvB, LAMP1, 0.55, 380.0) + lampGlow(uvB, LAMP2, 0.2, 900.0)
+                   + lampGlow(uvB, LAMP3, 0.12, 900.0) + lampGlow(uvB, LAMP4, 0.26, 700.0);
+        float rays = lampRays(uvB, LAMP1, 0.5) + lampRays(uvB, LAMP4, 0.22);
+        float lit = (1.0 - uFrost);
+        vec3 warm = vec3(1.0, 0.80, 0.48);
+        fogCol += warm * (glow * 0.25 + rays * 0.15);
+
+        col = mix(col, fogCol, fogAmt);
+        col += warm * (glow * 0.34 * en + rays * 0.45 * en * (0.35 + rainK)) * lit;
+
+        // ---- rain behind the chair (finer, dimmer, slower) ----
+        vec2 qq = vec2(s.x * aspect, s.y);
+        float sp = clamp(uRain * 1.8, 0.0, 1.8);
+        float rb = rainLayer(qq + vec2(uT.x * 0.6, 0.0), 120.0, 12.0, 1.0, 0.060 * sp, 0.16) * 0.55
+                 + rainLayer(qq + vec2(uT.x * 1.0, 0.0),  72.0, 16.0, 2.0, 0.050 * sp, 0.13) * 0.75;
+        col += vec3(0.80, 0.88, 1.0) * rb * 0.55;
+
+        // ---- contact shadow + wet-road reflection, anchored to the chair layer ----
+        float dx0 = uvC.x - 0.510;
+        float sh = exp(-(dx0 * dx0) / (0.165 * 0.165) - pow((uvC.y - 0.776) / 0.014, 2.0)) * 0.50;
+        float ao = exp(-(dx0 * dx0) / (0.20 * 0.20) - pow((uvC.y - 0.770) / 0.055, 2.0)) * 0.28;
+        float fl = exp(-pow((uvC.x - 0.403) / 0.020, 2.0) - pow((uvC.y - 0.781) / 0.0085, 2.0));
+        float fr = exp(-pow((uvC.x - 0.617) / 0.020, 2.0) - pow((uvC.y - 0.779) / 0.0085, 2.0));
+        float shadow = clamp(sh + ao + (fl + fr) * 0.7, 0.0, 0.88);
+        col *= (1.0 - shadow);
+
+        float below = uvC.y - FEET_Y;
+        if (below > 0.0) {
+          float rip = (noise(vec2(uvC.x * 140.0, uvC.y * 60.0 + uTime * 0.7)) - 0.5) * 0.010 * (0.5 + rainK);
+          vec2 uvM = vec2(uvC.x + rip, FEET_Y - below * 0.95);
+          vec4 rc = chairTex(uvM) * 0.6 + chairTex(uvM + vec2(0.0, 0.006)) * 0.4;
+          float fade = exp(-below * 11.0);
+          col = col * (1.0 - rc.a * fade * 0.55) + rc.rgb * (fade * 0.55);
+        }
+
+        // ---- chair composite with its own lighting ----
+        if (ch.a > 0.002) {
+          vec2 cs = (uvC - uRect.xy) / uRect.zw;          // 0..1 across the sprite
+          vec2 px = vec2(1.5 / 1792.0, 1.5 / 1008.0);
+          vec2 toL1 = normalize((LAMP1 - uvC) * vec2(ASPECT_IMG, 1.0));
+          vec2 toL4 = normalize((LAMP4 - uvC) * vec2(ASPECT_IMG, 1.0));
+          float aL1 = chairTex(uvC + toL1 * px * 1.0).a;
+          float aL4 = chairTex(uvC + toL4 * px * 1.0).a;
+          float aUp = chairTex(uvC + vec2(0.0, -px.y * 1.2)).a;
+          float rimL = ch.a * (1.0 - aL1);
+          float rimR = ch.a * (1.0 - aL4);
+          float topE = ch.a * (1.0 - aUp);
+
+          vec3 c = ch.rgb * 1.12;
+          // warm key from the near lamp, cool fill from the far one
+          float key = 1.0 - clamp(cs.x * 0.35, 0.0, 0.35);
+          c *= mix(vec3(0.92, 0.95, 1.02), vec3(1.14, 1.02, 0.86), key * (0.4 + en * 0.35));
+          // wet sheen: a highlight band that slides across the wood as the camera moves
+          float lum = dot(ch.rgb, vec3(0.30, 0.59, 0.11)) / max(ch.a, 0.02);
+          float v = dot(cs, vec2(0.85, 0.30));
+          float band = exp(-pow((v - (0.55 + uT.x * 7.0 + sin(uTime * 0.35) * 0.12)) * 5.5, 2.0));
+          c += vec3(0.72, 0.80, 0.90) * band * smoothstep(0.12, 0.45, lum) * 0.30 * ch.a;
+          // rim light (lamp-facing edges) + sky sheen on top edges of slats
+          c += warm * rimL * (0.16 + en * 0.22) * lit;
+          c += vec3(0.55, 0.65, 0.80) * rimR * 0.08;
+          c += vec3(0.60, 0.70, 0.85) * topE * 0.14;
+          // slight haze on the chair itself (it sits inside the fog volume, closer to camera than the background)
+          c = mix(c, fogCol * ch.a, fogAmt * 0.35);
+          col = col * (1.0 - ch.a) + c;
+        }
+
+        // ---- front haze + rain passing in front of the chair (bigger, brighter, faster) ----
+        col = mix(col, vec3(0.52, 0.57, 0.63), (0.010 + rainK * 0.035) * (0.6 + fogN));
+        float rf = rainLayer(qq + vec2(uT.x * -3.0, 0.0), 30.0, 26.0, 3.0, 0.034 * sp, 0.10) * 0.95
+                 + rainLayer(qq + vec2(uT.x * -2.2, 0.0), 46.0, 20.0, 4.0, 0.040 * sp, 0.12) * 0.7;
+        col += vec3(0.86, 0.92, 1.0) * rf * 0.55;
+
+        // ---- frost overlay, tap flash, vignette, grain ----
+        float frostN = noise(uvB * 90.0 + uTime * 0.05) * 0.6 + noise(uvB * 28.0) * 0.4;
+        col = mix(col, vec3(0.74, 0.82, 0.92), uFrost * (0.14 + frostN * 0.16));
+        float bd = distance(s * vec2(aspect, 1.0), uBurstPos * vec2(aspect, 1.0));
+        col += vec3(1.0, 0.9, 0.65) * uBurst * 0.30 * exp(-bd * 2.2);
+        float vig = smoothstep(1.2, 0.30, length((s - 0.5) * vec2(aspect * 0.8, 1.0)));
+        col *= mix(0.55, 1.0, vig);
+        col += (hash(s * uRes + uTime) - 0.5) * 0.018;
+
+        gl_FragColor = vec4(col, 1.0);
       }
     `;
 
+    // ---------------------------------------------------------------- p5 lifecycle
+    function viewSize() {
+      return { w: Math.max(1, Math.round(window.innerWidth || windowWidth || 1)),
+               h: Math.max(1, Math.round(window.innerHeight || windowHeight || 1)) };
+    }
+
     function preload() {
-      plate = loadImage('/scenes/wide.jpg');
+      bgImg = loadImage('/scenes/wide-bg.jpg?v=3');
+      depthImg = loadImage('/scenes/depth.png?v=3');
+      chairImg = loadImage('/scenes/chair.png?v=3');
     }
 
     function setup() {
-      createCanvas(windowWidth, windowHeight, WEBGL);
+      dens = Math.min(displayDensity(), 1.25);
+      pixelDensity(dens);
+      const s = viewSize();
+      createCanvas(s.w, s.h, WEBGL);
       volShader = createShader(vertSrc, fragSrc);
+
       lyricEl = document.getElementById('lyric');
       progressEl = document.querySelector('#progress > div');
       playBtn = document.getElementById('play');
-      hintEl = document.getElementById('hint');
+      startEl = document.getElementById('start');
+      startLabel = document.getElementById('startLabel');
+      ctrlEl = document.getElementById('controls');
 
       audio = document.createElement('audio');
       audio.src = '/media/its-horrible.mp3';
       audio.preload = 'auto';
+      audio.setAttribute('playsinline', '');
+      audio.setAttribute('webkit-playsinline', '');
+      audio.playsInline = true;
       document.body.appendChild(audio);
 
-      playBtn.onclick = toggle;
-      setTimeout(() => { if (!started) toggle(); }, 2200);
+      playBtn.addEventListener('click', onPlayButton);
+      const start = (ev) => { ev.preventDefault(); startFromGesture(); };
+      startEl.addEventListener('pointerup', start);
+      startEl.addEventListener('click', start);
+      startEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); startFromGesture(); } });
+
+      // keep the page from scrolling / bouncing under the canvas
+      document.body.addEventListener('touchmove', (ev) => { if (!isUiTarget(ev.target)) ev.preventDefault(); }, { passive: false });
+      window.addEventListener('orientationchange', () => setTimeout(fitCanvas, 250));
+
+      // reveal controls on any interaction; a touch that merely reveals them must not also fire a burst
+      window.addEventListener('pointerdown', (ev) => {
+        if (!started) return;
+        if (!ctrlVisible && ev.pointerType !== 'mouse') {
+          suppressBurst = true;
+          setTimeout(() => { suppressBurst = false; }, 450);
+        }
+        showControls();
+      }, true);
+      window.addEventListener('pointermove', (ev) => { if (started && ev.pointerType === 'mouse') showControls(); }, { passive: true });
+      window.addEventListener('keydown', (ev) => {
+        if (!started) return;
+        showControls();
+        if (ev.code === 'Space') { ev.preventDefault(); onPlayButton(ev); }
+      });
+
+      if (MANUAL) noLoop();
+      window.__ih = {
+        seek(t) { manualT = t; if (audio) { try { audio.currentTime = t; } catch (e) {} } },
+        setPointer(nx, ny) { targetX = ptrX = nx; targetY = ptrY = ny; },
+        setPlaying(v) { playing = v; started = true; startEl.classList.add('hidden', 'gone'); },
+        step(n, t0, dtStep) { for (let i = 0; i < n; i++) { manualT = t0 + i * dtStep; manualClock += dtStep; redraw(); } },
+        setClock(c) { manualClock = c; },
+        get dens() { return dens; },
+        state() { return { playing, started, ctrlVisible, t: audio.currentTime, dens, cam: { ...cam } }; },
+      };
     }
 
-    function windowResized() {
-      resizeCanvas(windowWidth, windowHeight);
+    function fitCanvas() {
+      const s = viewSize();
+      if (s.w !== width || s.h !== height) resizeCanvas(s.w, s.h);
+    }
+    function windowResized() { fitCanvas(); }
+
+    // ---------------------------------------------------------------- input
+    let ctrlVisible = false, ctrlTimer = null, suppressBurst = false;
+    function showControls() {
+      ctrlEl.classList.remove('hide'); ctrlVisible = true;
+      clearTimeout(ctrlTimer);
+      if (playing) ctrlTimer = setTimeout(hideControls, 2500);
+    }
+    function hideControls() {
+      if (!playing) return;
+      ctrlEl.classList.add('hide'); ctrlVisible = false;
     }
 
-    function mouseMoved() {
-      targetX = (mouseX / width - 0.5) * 2;
-      targetY = (mouseY / height - 0.5) * 2;
+    function updatePointer(x, y) {
+      targetX = clamp((x / Math.max(width, 1) - 0.5) * 2, -1, 1);
+      targetY = clamp((y / Math.max(height, 1) - 0.5) * 2, -1, 1);
     }
-
-    function mousePressed() {
-      burst = 1.0;
+    function doBurst(x, y) {
+      burst = 1.0; burstU = x / Math.max(width, 1); burstV = y / Math.max(height, 1);
       rainLevel = Math.min(1, rainLevel + 0.25);
     }
+    function mouseMoved() { updatePointer(mouseX, mouseY); }
+    function mouseDragged() { updatePointer(mouseX, mouseY); }
+    function mousePressed() {
+      if (!started || suppressBurst || isUiTarget(document.elementFromPoint(mouseX, mouseY))) return;
+      updatePointer(mouseX, mouseY); doBurst(mouseX, mouseY);
+    }
+    function touchMoved(event) {
+      if (isUiTarget(event && event.target)) return;
+      if (touches.length) updatePointer(touches[0].x, touches[0].y); return false;
+    }
+    function touchStarted(event) {
+      if (isUiTarget(event && event.target)) return;
+      if (!started || suppressBurst) return false;
+      if (touches.length) { updatePointer(touches[0].x, touches[0].y); doBurst(touches[0].x, touches[0].y); }
+      return false;
+    }
+    // p5 returning false would preventDefault and swallow the synthesized click on the play button
+    function touchEnded(event) { if (isUiTarget(event && event.target)) return; return false; }
 
-    function toggle() {
-      started = true;
-      if (hintEl) hintEl.style.display = 'none';
-      if (playing) {
-        audio.pause();
-        playing = false;
-        playBtn.textContent = '▶';
-      } else {
-        audio.play().catch(() => {});
-        playing = true;
-        playBtn.textContent = '⏸';
-      }
+    // device tilt -> extra parallax (iOS asks permission inside the first tap)
+    let tiltBase = null, tiltOn = false;
+    function onTilt(e) {
+      if (e.beta == null || e.gamma == null) return;
+      const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+      let gx = e.gamma, gy = e.beta;
+      if (ang === 90 || ang === -270) { gx = e.beta; gy = -e.gamma; }
+      else if (ang === 270 || ang === -90) { gx = -e.beta; gy = e.gamma; }
+      else if (ang === 180) { gx = -e.gamma; gy = -e.beta; }
+      if (!tiltBase) tiltBase = { x: gx, y: gy };
+      tiltBase.x += (gx - tiltBase.x) * 0.004; tiltBase.y += (gy - tiltBase.y) * 0.004;   // slowly re-centre
+      tiltTX = clamp((gx - tiltBase.x) / 18, -1, 1);
+      tiltTY = clamp((gy - tiltBase.y) / 18, -1, 1);
+    }
+    function enableTilt() {
+      if (tiltOn) return; tiltOn = true;
+      window.addEventListener('deviceorientation', onTilt, true);
+    }
+    function requestTilt() {
+      try {
+        const DOE = window.DeviceOrientationEvent;
+        if (!DOE) return;
+        if (typeof DOE.requestPermission === 'function') DOE.requestPermission().then((r) => { if (r === 'granted') enableTilt(); }).catch(() => {});
+        else enableTilt();
+      } catch (e) {}
     }
 
+    // ---------------------------------------------------------------- audio / play state
+    function setPlayingUI(v) {
+      playing = v;
+      playBtn.classList.toggle('is-playing', v);
+      playBtn.setAttribute('aria-label', v ? 'Pause' : 'Play');
+    }
+    function startFromGesture() {
+      if (!audio || starting) return;
+      if (started && playing && !audio.paused) return;
+      starting = true;
+      requestTilt();                                            // must be inside the user gesture on iOS
+      if (audio.ended) audio.currentTime = 0;
+      const p = audio.play();                                   // inside the gesture
+      const ok = () => {
+        starting = false; started = true; setPlayingUI(true);
+        startEl.classList.add('hidden'); setTimeout(() => startEl.classList.add('gone'), 600);
+        showControls();
+      };
+      if (!p || typeof p.then !== 'function') { if (!audio.paused) ok(); else starting = false; return; }
+      p.then(ok).catch(() => { starting = false; setPlayingUI(false); });
+    }
+    function onPlayButton(ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!started || audio.ended || audio.paused) { startFromGesture(); return; }
+      audio.pause(); setPlayingUI(false); showControls();
+    }
+
+    // ---------------------------------------------------------------- frame
     function draw() {
-      const t = audio.currentTime || 0;
+      const dt = MANUAL ? 1 / 30 : clamp((deltaTime || 16.7) / 1000, 0.001, 0.05);
+      const clock = MANUAL ? manualClock : (millis() / 1000);
+      const t = MANUAL ? manualT : (audio && audio.currentTime ? audio.currentTime : 0);
+
+      // adaptive resolution for slower phones
+      if (!FIXED_RES && !MANUAL) {
+        frameCounter++; dtAcc += dt;
+        if (frameCounter - lastAdapt > 150) {
+          const avg = dtAcc / Math.max(1, frameCounter - lastAdapt);
+          if (frameCounter > 200 && avg > 1 / 30 && dens > 0.65) {
+            dens = Math.max(0.65, dens * 0.85); pixelDensity(dens);
+          }
+          dtAcc = 0; lastAdapt = frameCounter;
+        }
+      }
+
       const shot = shotAt(Math.min(t, DURATION - 0.01));
       energy = energyAt(t);
-      rainLevel = lerp(rainLevel, shot.rain || 0.4, 0.06);
-      frost = shot.frost ? 1 : 0;
-      burst = Math.max(0, burst - 0.035);
+      rainLevel = lerp(rainLevel, shot.rain || 0.4, 1 - Math.exp(-dt / 0.35));
+      frost = lerp(frost, shot.frost ? 1 : 0, 1 - Math.exp(-dt / 0.4));
+      burst = Math.max(0, burst - dt * 2.2);
 
-      camX = lerp(camX, targetX * 60, 0.07);
-      camY = lerp(camY, -targetY * 30, 0.07);
-      const span = Math.max(0.001, (shot.t1 - shot.t0));
-      const u = smoothstep((t - shot.t0) / span);
-      const scale = (shot.s0 || 1) + ((shot.s1 || 1) - (shot.s0 || 1)) * u;
-      camZ = lerp(camZ, (1.05 - scale) * 90, 0.05);
+      // --- cinematic camera: per-shot track (pan + zoom) is followed with smoothing, so hard cuts become glides
+      const span = Math.max(0.001, shot.t1 - shot.t0);
+      const u = clamp((t - shot.t0) / span, 0, 1);
+      const portrait = width < height * 0.8;                    // narrow window: the 16:9 plate is heavily cropped -> sweep wider
+      const trackX = (shot.x0 + (shot.x1 - shot.x0) * u) * PAN_UNIT * (portrait ? 1.9 : 1);
+      const trackY = (shot.y0 + (shot.y1 - shot.y0) * u) * PAN_UNIT;
+      const trackS = 1 + (shot.s0 + (shot.s1 - shot.s0) * u - 1) * (portrait ? 0.6 : 1);
+      cam.x += (trackX - cam.x) * (1 - Math.exp(-dt / 0.55));
+      cam.y += (trackY - cam.y) * (1 - Math.exp(-dt / 0.55));
+      cam.zoom += (trackS - cam.zoom) * (1 - Math.exp(-dt / 0.7));
+
+      // gentle continuous drift + slow dolly, independent of audio so the scene is alive even when paused
+      const dx = 0.0055 * Math.sin(clock * 0.31) + 0.0035 * Math.sin(clock * 0.77 + 1.7);
+      const dy = 0.0035 * Math.cos(clock * 0.23) + 0.0020 * Math.sin(clock * 0.61 + 0.4);
+      const dolly = 1 + 0.020 * Math.sin(clock * 0.17) + 0.008 * Math.sin(clock * 0.43 + 1.1);
+
+      // pointer / tilt, smoothed
+      const kp = 1 - Math.exp(-dt / 0.18);
+      ptrX += (targetX - ptrX) * kp; ptrY += (targetY - ptrY) * kp;
+      tiltX += (tiltTX - tiltX) * kp; tiltY += (tiltTY - tiltY) * kp;
+      const ix = ptrX + tiltX * 1.2, iy = ptrY + tiltY * 1.2;
+
+      const zoom = BASE_OVERSCAN * cam.zoom * dolly;
+      const sa = width / Math.max(height, 1), pa = IMG_W / IMG_H;
+      const cover = sa > pa ? [1, pa / sa] : [sa / pa, 1];
+      const halfX = 0.5 * cover[0] / zoom, halfY = 0.5 * cover[1] / zoom, m = 0.02;
+      const cx = clamp(0.5 + cam.x + dx + ix * 0.008, Math.min(0.5, halfX + m), Math.max(0.5, 1 - halfX - m));
+      const cy = clamp(0.5 + cam.y + dy + iy * 0.005, Math.min(0.5, halfY + m), Math.max(0.5, 1 - halfY - m));
+
+      // translation that drives parallax: pan track + drift + pointer/tilt
+      const Tx = cam.x * 0.35 + dx * 2.2 + ix * 0.030;
+      const Ty = cam.y * 0.35 + dy * 2.2 + iy * 0.020;
 
       shader(volShader);
-      volShader.setUniform('uPlate', plate);
-      volShader.setUniform('uTime', millis() / 1000);
+      volShader.setUniform('uBg', bgImg);
+      volShader.setUniform('uDepth', depthImg);
+      volShader.setUniform('uChair', chairImg);
+      volShader.setUniform('uRect', [CHAIR_RECT[0] / IMG_W, CHAIR_RECT[1] / IMG_H, CHAIR_RECT[2] / IMG_W, CHAIR_RECT[3] / IMG_H]);
+      volShader.setUniform('uCover', cover);
+      volShader.setUniform('uCenter', [cx, cy]);
+      volShader.setUniform('uZoom', zoom);
+      volShader.setUniform('uT', [Tx, Ty]);
+      volShader.setUniform('uTime', clock % 300);
       volShader.setUniform('uRain', rainLevel);
       volShader.setUniform('uFrost', frost);
       volShader.setUniform('uEnergy', energy);
-      volShader.setUniform('uMouse', [mouseX / width, mouseY / height]);
       volShader.setUniform('uBurst', burst);
-      volShader.setUniform('uResolution', [width, height]);
-      rect(-width/2, -height/2, width, height);
+      volShader.setUniform('uBurstPos', [burstU, burstV]);
+      volShader.setUniform('uRes', [width, height]);
+      noStroke();
+      rect(-width / 2, -height / 2, width, height);
 
       if (playing && shot.lyric) {
         lyricEl.innerHTML = shot.lyric.replace(/horrible/gi, '<em>horrible</em>');
         lyricEl.classList.add('show');
-      } else {
-        lyricEl.classList.remove('show');
-      }
+      } else lyricEl.classList.remove('show');
 
-      const ratio = Math.min(1, t / (audio.duration || DURATION));
-      progressEl.style.width = (ratio * 100) + '%';
+      progressEl.style.width = (Math.min(1, t / (audio.duration || DURATION)) * 100) + '%';
 
-      if (audio.ended) {
-        playing = false;
-        playBtn.textContent = '↻';
+      if (audio.ended && playing) {
+        setPlayingUI(false); started = false;
+        startLabel.textContent = 'Tap to play again';
+        startEl.classList.remove('hidden', 'gone');
+        showControls();
       }
     }
   </script>
