@@ -31,6 +31,11 @@
   #bar::before, #fill { content: ""; position: absolute; left: 0; right: 0; top: 13px; height: 2px; border-radius: 2px; }
   #bar::before { background: rgba(255,255,255,.14); }
   #fill { background: rgba(255,255,255,.6); transform-origin: left; transform: scaleX(0); }
+  .pill { height: 32px; padding: 0 11px; flex: none; border-radius: 16px; border: 1px solid rgba(255,255,255,.16);
+    background: rgba(20,22,26,.34); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    color: rgba(240,240,240,.84); font: 500 12px/1 ui-sans-serif, -apple-system, system-ui, sans-serif;
+    letter-spacing: .03em; text-transform: lowercase; cursor: pointer; touch-action: none; display: inline-flex; align-items: center; gap: 5px; }
+  .pill:active { transform: scale(.95); }
   body.failed::after { content: "WebGL unavailable"; position: fixed; inset: 0; display: grid; place-items: center; color: #889; }
 </style>
 </head>
@@ -43,6 +48,8 @@
       <svg class="pause" viewBox="0 0 16 16"><rect x="4" y="3" width="2.6" height="10" rx=".8" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx=".8" fill="currentColor"/></svg>
     </button>
     <div id="bar" aria-label="Seek"><div id="fill"></div></div>
+    <button id="wx" class="pill" aria-label="Cycle weather">auto: rain</button>
+    <button id="tod" class="pill" aria-label="Cycle lighting">dusk</button>
   </div>
   <audio id="song" playsinline preload="auto"></audio>
   <script type="module" src="/src/main.ts"></script>

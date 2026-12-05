@@ -172,12 +172,15 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         "#include <dithering_fragment>",
         `#include <dithering_fragment>
         if (uMirror > 0.5) {
-          // wet-asphalt reflection: dim, fades with distance below the surface, rippled
+          // subtle puddle reflection directly beneath the bench legs (cropped tight)
+          if (vWPos.y < -0.24) discard;
           float below = max(0.0, -vWPos.y);
+          vec3 vd = normalize(vWPos - cameraPosition);
+          float steepFade = smoothstep(-0.32, -0.1, vd.y);
           float rip = nn(vec2(vWPos.x*9.0 + uTime*0.4, vWPos.y*40.0 - uTime*2.0));
           float streak = nn(vec2(vWPos.x*55.0, vWPos.y*3.0));
-          float a = exp(-below*4.0) * 0.26 * uWet * (0.45 + 0.55*rip) * (0.6 + 0.4*streak);
-          gl_FragColor = vec4(gl_FragColor.rgb*0.7, a);
+          float a = exp(-below*8.0) * 0.16 * uWet * steepFade * (0.45 + 0.55*rip) * (0.6 + 0.4*streak);
+          gl_FragColor = vec4(gl_FragColor.rgb*0.65, a);
         }`,
       );
   };
