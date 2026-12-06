@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {
-  IMG_W, IMG_H, rayDir, refCam, PLATE_FAR, LAMP1, LAMP2, BENCH_CENTER, PLATE_M, PLATE_V0, PLATE_V1,
+  IMG_W, IMG_H, PLATE_EXT_V, rayDir, refCam, PLATE_FAR, LAMP1, LAMP2, BENCH_CENTER, PLATE_M, PLATE_V0, PLATE_V1,
   Z_SEAT_FRONT, SEAT_DEPTH, SEAT_TOP,
 } from "./geo";
 import { buildBenchGeometry, benchMaterial } from "./bench";
@@ -164,19 +164,18 @@ export class Stage {
     // The plate mesh extends well beyond the photo (mirrored) so the camera has room to
     // orbit / zoom out / sit behind the reference viewpoint without ever seeing the void.
     const GX = 100, GY = 300, M = PLATE_M, V0 = PLATE_V0, V1 = PLATE_V1;
-    const pos: number[] = [], uv: number[] = [], pv: number[] = [], idx: number[] = [];
+    const pos: number[] = [], uv: number[] = [], idx: number[] = [];
     const mir = (a: number) => Math.abs((((a + 1) % 2) + 2) % 2 - 1); // triangle wave: mirrored repeat
     for (let j = 0; j <= GY; j++) {
       for (let i = 0; i <= GX; i++) {
         const u = -M + (1 + 2 * M) * (i / GX);
-        const v = V0 + (V1 - V0) * (j / GY); // v from top
+        const v = V0 + (V1 - V0) * (j / GY); // v from top (0..1 = base 16:9 frame, 1..PLATE_EXT_V = foreground road)
         const d = rayDir(u * IMG_W, v * IMG_H);
         let dist = PLATE_FAR;
         if (d.y < -1e-4) dist = Math.min(PLATE_FAR, -refCam.position.y / d.y);
         const p = refCam.position.clone().addScaledVector(d, dist);
         pos.push(p.x, p.y, p.z);
-        uv.push(mir(u), 1 - (v < 0 ? 0 : Math.min(0.996, v))); // never mirror upside-down trees/sky below v=1
-        pv.push(v);
+        uv.push(mir(u), 1 - (v < 0 ? 0 : Math.min(0.996, v / PLATE_EXT_V)));
       }
     }
     for (let j = 0; j < GY; j++)
@@ -187,7 +186,6 @@ export class Stage {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-    g.setAttribute("aPhotoV", new THREE.Float32BufferAttribute(pv, 1));
     g.setIndex(idx);
 
     const common = this.common;
@@ -215,56 +213,24 @@ export class Stage {
     const patch = (frost: boolean) => (sh: any) => {
       Object.assign(sh.uniforms, common);
       sh.vertexShader = sh.vertexShader
-        .replace("#include <common>", "#include <common>\nattribute float aPhotoV;\nvarying vec3 vWP;\nvarying float vPhotoV;")
-        .replace("#include <project_vertex>", "#include <project_vertex>\nvWP = (modelMatrix*vec4(transformed,1.0)).xyz;\nvPhotoV = aPhotoV;");
+        .replace("#include <common>", "#include <common>\nvarying vec3 vWP;")
+        .replace("#include <project_vertex>", "#include <project_vertex>\nvWP = (modelMatrix*vec4(transformed,1.0)).xyz;");
       sh.fragmentShader = sh.fragmentShader
         .replace("#include <common>", `#include <common>
-          varying float vPhotoV;
           ${GRADE}
           uniform float uTime, uFrost, uPulse; uniform vec2 uBench; uniform vec3 uLamp1, uLamp2; uniform sampler2D uNoise;
           float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }`)
-        .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
-          vec3 evalPlate(vec2 puv, vec2 wpOff) {
-            vec2 cuv = clamp(puv, vec2(0.002), vec2(0.996));
-            vec3 col = texture2D(map, cuv).rgb;
-            if (vPhotoV > 0.86) {
-              // Extend foreground wet cracked asphalt purely in world meters before reaching the UV clamp at 0.996
-              float ext = smoothstep(0.86, 0.992, vPhotoV);
-              float sx = clamp(cuv.x, 0.14, 0.86);
-              // Broad multi-tap color match along the lower road band (averages out cracks so zero vertical stripes project)
-              vec3 broad = (
-                texture2D(map, vec2(sx - 0.12, 0.04)).rgb +
-                texture2D(map, vec2(sx,        0.04)).rgb +
-                texture2D(map, vec2(sx + 0.12, 0.04)).rgb +
-                texture2D(map, vec2(sx - 0.12, 0.10)).rgb +
-                texture2D(map, vec2(sx,        0.10)).rgb +
-                texture2D(map, vec2(sx + 0.12, 0.10)).rgb
-              ) / 6.0;
-              vec2 wp = vWP.xz + wpOff;
-              float grain = (texture2D(uNoise, wp * 4.5).r - 0.5) * 0.22 + (texture2D(uNoise, wp * 13.0).g - 0.5) * 0.16;
-              vec2 cw = (texture2D(uNoise, wp * 0.55).rg - 0.5) * 0.35;
-              float crack = 1.0 - smoothstep(0.01, 0.07, texture2D(uNoise, wp * 0.36 + cw).b);
-              float wetSpot = smoothstep(0.42, 0.72, texture2D(uNoise, wp * 0.22 + 0.3).r);
-              vec3 asp = broad * (0.94 + grain - wetSpot * 0.14) * (1.0 - crack * 0.58);
-              col = mix(col, asp, ext);
-            }
-            return col;
-          }`)
-        .replace("#include <map_fragment>", `diffuseColor.rgb *= evalPlate(vMapUv, vec2(0.0));
+        .replace("#include <map_fragment>", `#include <map_fragment>
           if (uPulse > 0.004) {
             // Optical shutter bass vibration across the scene: rapid double-image ghosting + subtle rolling-shutter wave
             float vib = uPulse * 0.01125;
             float ang = uTime * 118.0;
-            vec2 dir = vec2(cos(ang) * 0.45, sin(ang * 1.37)) * vib;
-            vec2 roll = vec2(sin(vMapUv.y * 42.0 + uTime * 145.0) * 0.35 * vib, 0.0);
-            vec2 d1 = dir + roll;
-            vec2 d2 = -dir + roll;
-            vec2 d3 = dir * 0.48 - roll;
-            vec2 d4 = -dir * 0.48 - roll;
-            vec3 b1 = evalPlate(vMapUv + d1, d1 * 6.0);
-            vec3 b2 = evalPlate(vMapUv + d2, d2 * 6.0);
-            vec3 b3 = evalPlate(vMapUv + d3, d3 * 6.0);
-            vec3 b4 = evalPlate(vMapUv + d4, d4 * 6.0);
+            vec2 dir = vec2(cos(ang) * 0.45, sin(ang * 1.37) / ${PLATE_EXT_V.toFixed(1)}) * vib;
+            vec2 roll = vec2(sin(vMapUv.y * ${(42.0 * 2.0).toFixed(1)} + uTime * 145.0) * 0.35 * vib, 0.0);
+            vec3 b1 = texture2D(map, clamp(vMapUv + dir + roll, vec2(0.002), vec2(0.998))).rgb;
+            vec3 b2 = texture2D(map, clamp(vMapUv - dir + roll, vec2(0.002), vec2(0.998))).rgb;
+            vec3 b3 = texture2D(map, clamp(vMapUv + dir * 0.48 - roll, vec2(0.002), vec2(0.998))).rgb;
+            vec3 b4 = texture2D(map, clamp(vMapUv - dir * 0.48 - roll, vec2(0.002), vec2(0.998))).rgb;
             diffuseColor.rgb = diffuseColor.rgb * 0.26 + (b1 + b2) * 0.23 + (b3 + b4) * 0.14;
           }
           diffuseColor.rgb = gradePlate(diffuseColor.rgb);

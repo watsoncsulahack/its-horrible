@@ -7,6 +7,7 @@ import * as THREE from "three";
 
 export const IMG_W = 1792;
 export const IMG_H = 1008;
+export const PLATE_EXT_V = 2.0; // wide-bg.jpg is 1792x2016 (2x tall foreground road extension)
 export const FOV_V = 40;
 export const CAM_H = 1.2;
 export const HORIZON_PX = 447;
@@ -76,4 +77,4 @@ export const PLATE_V1 = 6.5; // below the photo (ground right in front of the ca
 // always real geometry behind these bounds; staying inside them keeps the view to the photo plus a modest mirrored apron.
 export const LIM_M = 0.3;
 export const LIM_V0 = -0.9;
-export const LIM_V1 = 2.15;
+export const LIM_V1 = 1.98;
