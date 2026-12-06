@@ -223,39 +223,47 @@ export class Stage {
           ${GRADE}
           uniform float uTime, uFrost, uPulse; uniform vec2 uBench; uniform vec3 uLamp1, uLamp2; uniform sampler2D uNoise;
           float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }`)
-        .replace("#include <map_fragment>", `#include <map_fragment>
-          if (vPhotoV > 0.955) {
-            vec2 tA = abs(fract(vWP.xz * vec2(0.42, 0.34) + vec2(0.25, 0.13)) * 2.0 - 1.0);
-            vec2 tB = abs(fract(vec2(vWP.x * 0.31 + vWP.z * 0.19, -vWP.x * 0.19 + vWP.z * 0.31) + 0.61) * 2.0 - 1.0);
-            vec2 uvA = vec2(mix(0.32, 0.68, tA.x), mix(0.02, 0.16, tA.y));
-            vec2 uvB = vec2(mix(0.32, 0.68, tB.x), mix(0.02, 0.16, tB.y));
-            float bm = smoothstep(0.28, 0.72, texture2D(uNoise, vWP.xz * 0.16).r);
-            vec3 asp = mix(texture2D(map, uvA).rgb, texture2D(map, uvB).rgb, bm);
-            float edgeLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-            float aspLum = max(0.04, dot(asp, vec3(0.299, 0.587, 0.114)));
-            asp *= mix(1.0, clamp(edgeLum / aspLum, 0.65, 1.45), 0.55);
-            diffuseColor.rgb = mix(diffuseColor.rgb, asp, smoothstep(0.955, 0.996, vPhotoV));
-          }
+        .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
+          vec3 evalPlate(vec2 puv, vec2 wpOff) {
+            vec2 cuv = clamp(puv, vec2(0.002), vec2(0.996));
+            vec3 col = texture2D(map, cuv).rgb;
+            if (vPhotoV > 0.90) {
+              float ext = smoothstep(0.90, 1.06, vPhotoV);
+              vec2 wp = vWP.xz + wpOff;
+              vec2 tA = abs(fract(wp * vec2(0.32, 0.28) + vec2(0.25, 0.13)) * 2.0 - 1.0);
+              vec2 tB = abs(fract(vec2(wp.x * 0.25 + wp.y * 0.15, -wp.x * 0.15 + wp.y * 0.25) + 0.61) * 2.0 - 1.0);
+              vec2 uvA = vec2(mix(0.32, 0.68, tA.x), mix(0.02, 0.16, tA.y));
+              vec2 uvB = vec2(mix(0.32, 0.68, tB.x), mix(0.02, 0.16, tB.y));
+              float bm = smoothstep(0.28, 0.72, texture2D(uNoise, wp * 0.16).r);
+              vec3 asp = mix(texture2D(map, uvA).rgb, texture2D(map, uvB).rgb, bm);
+              vec3 seamRef = (
+                texture2D(map, vec2(clamp(cuv.x - 0.04, 0.02, 0.98), 0.025)).rgb +
+                texture2D(map, vec2(clamp(cuv.x,        0.02, 0.98), 0.025)).rgb +
+                texture2D(map, vec2(clamp(cuv.x + 0.04, 0.02, 0.98), 0.025)).rgb
+              ) / 3.0;
+              float refL = dot(seamRef, vec3(0.299, 0.587, 0.114));
+              float aspL = max(0.04, dot(asp, vec3(0.299, 0.587, 0.114)));
+              asp *= clamp(refL / aspL, 0.6, 1.5);
+              col = mix(col, asp, ext);
+            }
+            return col;
+          }`)
+        .replace("#include <map_fragment>", `diffuseColor.rgb *= evalPlate(vMapUv, vec2(0.0));
           if (uPulse > 0.004) {
             // Optical shutter bass vibration across the scene: rapid double-image ghosting + subtle rolling-shutter wave
             float vib = uPulse * 0.01125;
             float ang = uTime * 118.0;
             vec2 dir = vec2(cos(ang) * 0.45, sin(ang * 1.37)) * vib;
             vec2 roll = vec2(sin(vMapUv.y * 42.0 + uTime * 145.0) * 0.35 * vib, 0.0);
-            vec3 b1 = texture2D(map, clamp(vMapUv + dir + roll, vec2(0.002), vec2(0.998))).rgb;
-            vec3 b2 = texture2D(map, clamp(vMapUv - dir + roll, vec2(0.002), vec2(0.998))).rgb;
-            vec3 b3 = texture2D(map, clamp(vMapUv + dir * 0.48 - roll, vec2(0.002), vec2(0.998))).rgb;
-            vec3 b4 = texture2D(map, clamp(vMapUv - dir * 0.48 - roll, vec2(0.002), vec2(0.998))).rgb;
-            vec3 vibCol = diffuseColor.rgb * 0.26 + (b1 + b2) * 0.23 + (b3 + b4) * 0.14;
-            if (vPhotoV > 0.955) {
-              // Keep foreground extended asphalt vibrating in lockstep without sampling the clamped edge row
-              float vibBlend = smoothstep(0.955, 0.996, vPhotoV);
-              vec2 wp = vWP.xz + dir * 9.0;
-              vec2 tA = abs(fract(wp * vec2(0.42, 0.34) + vec2(0.25, 0.13)) * 2.0 - 1.0);
-              vec2 uvA = vec2(mix(0.32, 0.68, tA.x), mix(0.02, 0.16, tA.y));
-              vibCol = mix(vibCol, mix(diffuseColor.rgb, texture2D(map, uvA).rgb, 0.48), vibBlend);
-            }
-            diffuseColor.rgb = vibCol;
+            vec2 d1 = dir + roll;
+            vec2 d2 = -dir + roll;
+            vec2 d3 = dir * 0.48 - roll;
+            vec2 d4 = -dir * 0.48 - roll;
+            vec3 b1 = evalPlate(vMapUv + d1, d1 * 6.0);
+            vec3 b2 = evalPlate(vMapUv + d2, d2 * 6.0);
+            vec3 b3 = evalPlate(vMapUv + d3, d3 * 6.0);
+            vec3 b4 = evalPlate(vMapUv + d4, d4 * 6.0);
+            diffuseColor.rgb = diffuseColor.rgb * 0.26 + (b1 + b2) * 0.23 + (b3 + b4) * 0.14;
           }
           diffuseColor.rgb = gradePlate(diffuseColor.rgb);
           ${frost ? FROST_PLATE : ""}`);
@@ -476,9 +484,10 @@ export class Stage {
           float low = smoothstep(3.2, 0.0, vW.y);     // fog hugs the ground
           float breath = 0.5 + 0.5*sin(uTime*0.8 + vW.x*0.6 + f*4.0);
           float d = f*f*uDens*uFogK*(0.35+0.65*low)*(0.55+0.6*uRain+0.35*uFrost);
-          // freeze: slow exhaled billows of cold mist hugging the ground
+          // freeze: slow exhaled billows of cold mist hugging the ground, fading cleanly before hitting y=0
           d *= 1.0 + uFrost*(0.15 + 0.9*breath*smoothstep(2.6, 0.1, vW.y));
           d += uCold*uFrost*pow(f, 1.4)*smoothstep(1.5, 0.0, vW.y)*(0.9 + 0.6*breath);
+          d *= smoothstep(0.05, 1.15, vW.y);
           // light scattered from the lamps inside the fog
           float l1 = exp(-length(vW - uLamp1)*0.22) ; float l2 = exp(-length(vW - uLamp2)*0.25);
           vec3 lit = uFogCol + vec3(1.0,0.75,0.45)*(l1*1.6 + l2*0.9)*(0.8+0.4*uEnergy)*uLampOn;
