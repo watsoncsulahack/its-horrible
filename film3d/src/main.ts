@@ -150,15 +150,15 @@ const scratch = new THREE.PerspectiveCamera(FOV_V, 1, 0.05, 200);
 const tgtV = new THREE.Vector3(), posV = new THREE.Vector3(), offV = new THREE.Vector3(), rightV = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
 function computePose(cam: THREE.PerspectiveCamera, P: Pose) {
-  const portrait = H > W;
+  const port = THREE.MathUtils.clamp((1 - camera.aspect) / 0.55, 0, 1);
   tgtV.copy(LOOK_TARGET);
-  tgtV.x += -P.cx * 0.05 * (portrait ? 0.7 : 1);
-  tgtV.y += P.cy * 0.022;
+  tgtV.x += -P.cx * 0.05 * (1 - 0.35 * port);
+  tgtV.y += P.cy * 0.022 - 0.28 * port;
   const c = P.drift;
   posV.set(
     P.cx * 0.09 + Math.sin(c * 0.29) * 0.22 + Math.sin(c * 0.71) * 0.04,
-    CAM_H - P.cy * 0.02 + Math.sin(c * 0.23) * 0.06,
-    -(P.cs - 1) * 0.9 + Math.sin(c * 0.17) * 0.18 + (portrait ? 0.25 : 0),
+    CAM_H + 0.08 * port - P.cy * 0.02 + Math.sin(c * 0.23) * 0.06,
+    -(P.cs - 1) * 0.9 + Math.sin(c * 0.17) * 0.18 + 0.85 * port,
   );
   posV.x += Math.sin(c * 23.1) * 0.004 * P.shake;
   posV.y += Math.sin(c * 19.7) * 0.004 * P.shake;
@@ -169,8 +169,8 @@ function computePose(cam: THREE.PerspectiveCamera, P: Pose) {
   cam.position.copy(tgtV).add(offV);
   if (cam.position.y < 0.25) cam.position.y = 0.25;
   cam.lookAt(tgtV);
-  const push = 1 + (P.cs - 1) * (portrait ? 0.35 : 0.85);
-  let vf = (FOV_V * (portrait ? 1.15 : 1)) / (push * P.zoom);
+  const push = 1 + (P.cs - 1) * (1 - 0.65 * port);
+  let vf = (FOV_V * (1 + 0.40 * port)) / (push * P.zoom);
   const hfMax = PHOTO_HFOV * 1.05;
   vf = Math.min(vf, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hfMax / 2) / camera.aspect)));
   cam.fov = vf;

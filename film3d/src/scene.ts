@@ -164,7 +164,7 @@ export class Stage {
     // The plate mesh extends well beyond the photo (mirrored) so the camera has room to
     // orbit / zoom out / sit behind the reference viewpoint without ever seeing the void.
     const GX = 100, GY = 300, M = PLATE_M, V0 = PLATE_V0, V1 = PLATE_V1;
-    const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+    const pos: number[] = [], uv: number[] = [], pv: number[] = [], idx: number[] = [];
     const mir = (a: number) => Math.abs((((a + 1) % 2) + 2) % 2 - 1); // triangle wave: mirrored repeat
     for (let j = 0; j <= GY; j++) {
       for (let i = 0; i <= GX; i++) {
@@ -176,6 +176,7 @@ export class Stage {
         const p = refCam.position.clone().addScaledVector(d, dist);
         pos.push(p.x, p.y, p.z);
         uv.push(mir(u), 1 - (v < 0 ? 0 : Math.min(0.996, v))); // never mirror upside-down trees/sky below v=1
+        pv.push(v);
       }
     }
     for (let j = 0; j < GY; j++)
@@ -186,6 +187,7 @@ export class Stage {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute("aPhotoV", new THREE.Float32BufferAttribute(pv, 1));
     g.setIndex(idx);
 
     const common = this.common;
@@ -213,14 +215,27 @@ export class Stage {
     const patch = (frost: boolean) => (sh: any) => {
       Object.assign(sh.uniforms, common);
       sh.vertexShader = sh.vertexShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vWP;")
-        .replace("#include <project_vertex>", "#include <project_vertex>\nvWP = (modelMatrix*vec4(transformed,1.0)).xyz;");
+        .replace("#include <common>", "#include <common>\nattribute float aPhotoV;\nvarying vec3 vWP;\nvarying float vPhotoV;")
+        .replace("#include <project_vertex>", "#include <project_vertex>\nvWP = (modelMatrix*vec4(transformed,1.0)).xyz;\nvPhotoV = aPhotoV;");
       sh.fragmentShader = sh.fragmentShader
         .replace("#include <common>", `#include <common>
+          varying float vPhotoV;
           ${GRADE}
           uniform float uTime, uFrost, uPulse; uniform vec2 uBench; uniform vec3 uLamp1, uLamp2; uniform sampler2D uNoise;
           float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }`)
         .replace("#include <map_fragment>", `#include <map_fragment>
+          if (vPhotoV > 0.955) {
+            vec2 tA = abs(fract(vWP.xz * vec2(0.42, 0.34) + vec2(0.25, 0.13)) * 2.0 - 1.0);
+            vec2 tB = abs(fract(vec2(vWP.x * 0.31 + vWP.z * 0.19, -vWP.x * 0.19 + vWP.z * 0.31) + 0.61) * 2.0 - 1.0);
+            vec2 uvA = vec2(mix(0.32, 0.68, tA.x), mix(0.02, 0.16, tA.y));
+            vec2 uvB = vec2(mix(0.32, 0.68, tB.x), mix(0.02, 0.16, tB.y));
+            float bm = smoothstep(0.28, 0.72, texture2D(uNoise, vWP.xz * 0.16).r);
+            vec3 asp = mix(texture2D(map, uvA).rgb, texture2D(map, uvB).rgb, bm);
+            float edgeLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            float aspLum = max(0.04, dot(asp, vec3(0.299, 0.587, 0.114)));
+            asp *= mix(1.0, clamp(edgeLum / aspLum, 0.65, 1.45), 0.55);
+            diffuseColor.rgb = mix(diffuseColor.rgb, asp, smoothstep(0.955, 0.996, vPhotoV));
+          }
           if (uPulse > 0.004) {
             // Optical shutter bass vibration across the scene: rapid double-image ghosting + subtle rolling-shutter wave
             float vib = uPulse * 0.01125;
@@ -231,7 +246,16 @@ export class Stage {
             vec3 b2 = texture2D(map, clamp(vMapUv - dir + roll, vec2(0.002), vec2(0.998))).rgb;
             vec3 b3 = texture2D(map, clamp(vMapUv + dir * 0.48 - roll, vec2(0.002), vec2(0.998))).rgb;
             vec3 b4 = texture2D(map, clamp(vMapUv - dir * 0.48 - roll, vec2(0.002), vec2(0.998))).rgb;
-            diffuseColor.rgb = diffuseColor.rgb * 0.26 + (b1 + b2) * 0.23 + (b3 + b4) * 0.14;
+            vec3 vibCol = diffuseColor.rgb * 0.26 + (b1 + b2) * 0.23 + (b3 + b4) * 0.14;
+            if (vPhotoV > 0.955) {
+              // Keep foreground extended asphalt vibrating in lockstep without sampling the clamped edge row
+              float vibBlend = smoothstep(0.955, 0.996, vPhotoV);
+              vec2 wp = vWP.xz + dir * 9.0;
+              vec2 tA = abs(fract(wp * vec2(0.42, 0.34) + vec2(0.25, 0.13)) * 2.0 - 1.0);
+              vec2 uvA = vec2(mix(0.32, 0.68, tA.x), mix(0.02, 0.16, tA.y));
+              vibCol = mix(vibCol, mix(diffuseColor.rgb, texture2D(map, uvA).rgb, 0.48), vibBlend);
+            }
+            diffuseColor.rgb = vibCol;
           }
           diffuseColor.rgb = gradePlate(diffuseColor.rgb);
           ${frost ? FROST_PLATE : ""}`);
