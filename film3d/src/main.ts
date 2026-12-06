@@ -384,15 +384,12 @@ function frame(dt: number) {
   const rain = Math.max(rain0, 0.3 * frost);
   const beat = beatDropAt(S.t);
   const tapAge = S.fx - manualBassAt;
-  const tapActive = tapAge >= 0 && tapAge < 1.15;
+  const tapActive = tapAge >= 0 && tapAge < 0.75;
   const tapPulse = tapActive ? smooth(tapAge / 0.012) * Math.exp(-tapAge * 6.0) : 0;
   const tapSub = tapActive ? tapPulse * Math.sin(tapAge * 115.0 + 0.4) : 0;
-  const useTap = tapActive && (!S.playing || tapAge < beat.beatAge);
   const pulse = Math.max(beat.pulse * S.mix, tapPulse);
   const sub = Math.abs(tapSub) > Math.abs(beat.sub * S.mix) ? tapSub : beat.sub * S.mix;
-  const beatAge = useTap ? tapAge : (S.mix > 0.1 ? beat.beatAge : 9);
-  const beatAmp = useTap ? 1.0 : beat.beatAmp * S.mix;
-  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, beatAmp, dt }, dayState, camera.aspect);
+  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();
   renderer.render(stage.scene, camera);

@@ -72,41 +72,6 @@ export function buildBenchGeometry() {
   return geo;
 }
 
-export type SlatSurface = {
-  x0: number; x1: number;
-  y: number; z0: number; z1: number;
-  normalY: number; normalZ: number;
-  weight: number;
-};
-
-/** Exact top surfaces of the 3 seat slats & 3 backrest slats for cymatic droplet & mist emission. */
-export function getBenchSurfaces(): SlatSurface[] {
-  const out: SlatSurface[] = [];
-  const zf = Z_SEAT_FRONT;
-  const seatXL = atZ(640, 640, zf).x;
-  const seatXR = atZ(1186, 640, zf).x;
-  const slats: [number, number][] = [[0, 0.125], [0.148, 0.273], [0.296, SEAT_DEPTH]];
-  for (const [a, b] of slats) {
-    out.push({ x0: seatXL + 0.03, x1: seatXR - 0.03, y: SEAT_TOP + 0.004, z0: zf - b, z1: zf - a, normalY: 1, normalZ: 0.08, weight: 1.1 });
-  }
-  const tilt = Math.tan(BACK_TILT);
-  const backSlats: [number, number][] = [[482, 525], [532, 568], [576, 608]];
-  const bx = (px: number, z: number) => atZ(px, 560, z).x;
-  for (const [pt, pb] of backSlats) {
-    let z = Z_BACK0;
-    for (let i = 0; i < 3; i++) {
-      const yc = atZ(917, (pt + pb) / 2, z).y;
-      z = Z_BACK0 - (yc - SEAT_TOP) * tilt;
-    }
-    const yt = atZ(917, pt, z).y;
-    const xl = bx(677, z) + 0.03;
-    const xr = bx(1150, z) - 0.03;
-    // Top edge of each backrest slat + front upper face
-    out.push({ x0: xl, x1: xr, y: yt + 0.004, z0: z - 0.018, z1: z + 0.02, normalY: 0.96, normalZ: 0.28, weight: 0.85 });
-  }
-  return out;
-}
-
 export type BenchUniforms = {
   uRefVP: { value: THREE.Matrix4 };
   uRect: { value: THREE.Vector4 };
@@ -116,6 +81,7 @@ export type BenchUniforms = {
   uMirror: { value: number };
   uTime: { value: number };
   uSub: { value: number };
+  uPulse: { value: number };
 };
 
 /** MeshStandardMaterial with the photo projected on it from the reference camera. */
@@ -131,6 +97,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
     uMirror: { value: mirror ? 1 : 0 },
     uTime: { value: 0 },
     uSub: { value: 0 },
+    uPulse: { value: 0 },
     uGain: { value: new THREE.Vector3(1, 1, 1) },
     uNoise: { value: noise },
   } as any;
@@ -169,7 +136,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
       .replace(
         "#include <common>",
         `#include <common>
-        uniform vec4 uRect; uniform float uBake; uniform float uFrost; uniform float uWet; uniform float uMirror; uniform float uTime; uniform vec3 uGain; uniform sampler2D uNoise;
+        uniform vec4 uRect; uniform float uBake; uniform float uFrost; uniform float uWet; uniform float uMirror; uniform float uTime; uniform float uPulse; uniform vec3 uGain; uniform sampler2D uNoise;
         varying vec4 vRefClip; varying vec3 vWPos;
         vec3 photoCol;
         float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
@@ -181,6 +148,20 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         `vec2 ruv = vRefClip.xy / vRefClip.w * 0.5 + 0.5;
         vec2 suv = clamp((ruv - uRect.xy) / uRect.zw, vec2(0.002), vec2(0.998));
         vec4 texelColor = texture2D(map, suv);
+        if (uPulse > 0.004) {
+          float vib = uPulse * 0.024;
+          vec2 dir = vec2(cos(uTime * 195.0), sin(uTime * 155.0) * 0.62);
+          float roll = sin(ruv.y * 46.0 + uTime * 210.0) * vib * 0.34;
+          vec2 uvA = clamp(suv + dir * vib + vec2(roll, 0.0), vec2(0.002), vec2(0.998));
+          vec2 uvB = clamp(suv - dir * vib - vec2(roll, 0.0), vec2(0.002), vec2(0.998));
+          vec2 uvC = clamp(suv + vec2(-dir.y, dir.x) * (vib * 0.42), vec2(0.002), vec2(0.998));
+          vec2 uvD = clamp(suv - vec2(-dir.y, dir.x) * (vib * 0.42), vec2(0.002), vec2(0.998));
+          vec4 gA = texture2D(map, uvA);
+          vec4 gB = texture2D(map, uvB);
+          vec4 gC = texture2D(map, uvC);
+          vec4 gD = texture2D(map, uvD);
+          texelColor.rgb = texelColor.rgb * 0.24 + (gA.rgb + gB.rgb) * 0.25 + (gC.rgb + gD.rgb) * 0.13;
+        }
         photoCol = texelColor.rgb;
         // physical frost: crystals grow over the wood from noise seeds (world space)
         float fm = 0.0; float glint = 0.0; vec3 tint = texelColor.rgb;
