@@ -13,7 +13,7 @@ float nn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
 float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*nn(p); p=p*2.03+vec2(17.1,9.2); a*=0.5; } return s; }
 `;
 
-export type Env = { t: number; rain: number; frost: number; energy: number; pulse: number; sub: number; beatAge: number; dt: number };
+export type Env = { t: number; rain: number; frost: number; energy: number; pulse: number; sub: number; beatAge: number; beatAmp: number; dt: number };
 
 export class Stage {
   scene = new THREE.Scene();
@@ -120,9 +120,9 @@ export class Stage {
     scene.add(this.buildContactShadow());
     this.beatHalo = this.buildBeatHalo();
     scene.add(this.beatHalo);
-    this.bassDroplets = this.buildBassDroplets(opts.mobile ? 900 : 1500);
+    this.bassDroplets = this.buildBassDroplets(opts.mobile ? 1000 : 1600);
     scene.add(this.bassDroplets);
-    this.bassMist = this.buildBassMist(opts.mobile ? 180 : 280);
+    this.bassMist = this.buildBassMist(opts.mobile ? 220 : 320);
     scene.add(this.bassMist);
     this.pickables = [this.bench, this.ground];
 
@@ -408,43 +408,43 @@ export class Stage {
         ...this.common,
         uPulse: { value: 0 },
         uBeatAge: { value: 9 },
+        uBeatAmp: { value: 1 },
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.NormalBlending,
+      blending: THREE.AdditiveBlending,
       vertexShader: `
         attribute vec3 aOrigin, aNorm;
         attribute vec4 aRand;
-        uniform float uTime, uPulse, uBeatAge, uFrost, uLampOn;
+        uniform float uTime, uPulse, uBeatAge, uBeatAmp, uFrost, uLampOn;
         uniform vec3 uLamp1, uLamp2;
         varying vec2 vUv; varying float vA; varying vec3 vCol;
         void main() {
           vUv = uv;
-          float active = step(uBeatAge, 0.75) * (1.0 - uFrost * 0.75);
+          float active = step(uBeatAge, 1.05) * (1.0 - uFrost * 0.7);
           // Cymatic standing-wave nodes across the length of each slat
-          float wave = 0.35 + 0.65 * abs(sin(aOrigin.x * 6.8 + aRand.z * 1.4) * cos(aOrigin.x * 2.7));
-          // Parabolic ballistic bounce off the vibrating slat + secondary micro-hop
-          float tLocal = max(0.0, uBeatAge - aRand.x * 0.045);
-          float v0 = mix(0.65, 1.55, aRand.y) * wave * (0.55 + 0.55 * uPulse);
-          float grav = 4.6;
+          float wave = 0.45 + 0.65 * abs(sin(aOrigin.x * 6.8 + aRand.z * 1.4) * cos(aOrigin.x * 2.7));
+          // Parabolic ballistic bounce off the vibrating slat + secondary rebound
+          float tLocal = max(0.0, uBeatAge - aRand.x * 0.035);
+          float v0 = mix(1.35, 2.75, aRand.y) * wave * (0.65 + 0.55 * uBeatAmp);
+          float grav = 4.4;
           float h1 = max(0.0, v0 * tLocal - 0.5 * grav * tLocal * tLocal);
-          // Secondary low chatter bounce from ongoing bass rumble
           float t2 = max(0.0, tLocal - (2.0 * v0 / grav));
-          float h2 = max(0.0, v0 * 0.42 * t2 - 0.5 * grav * t2 * t2);
+          float h2 = max(0.0, v0 * 0.48 * t2 - 0.5 * grav * t2 * t2);
           float h = h1 + h2;
           vec3 p = aOrigin + normalize(aNorm) * h;
-          p.x += sin(uTime * 14.0 + aRand.w * 30.0) * 0.008 * uPulse;
+          p.x += sin(uTime * 16.0 + aRand.w * 30.0) * 0.012 * uBeatAmp;
 
-          float size = mix(0.007, 0.015, aRand.w) * (0.85 + 0.35 * uPulse);
+          float size = mix(0.018, 0.038, aRand.w) * (0.85 + 0.35 * uBeatAmp);
           vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
           vec3 wp = p + right * position.x * size + up * position.y * size;
 
-          float lifeFade = exp(-uBeatAge * 2.8) * smoothstep(0.0, 0.015, h + 0.001);
-          float dL1 = exp(-length(p - uLamp1) * 0.06);
-          float dL2 = exp(-length(p - uLamp2) * 0.06);
-          vCol = mix(vec3(0.72, 0.80, 0.90), vec3(1.0, 0.84, 0.62), (dL1 * 0.7 + dL2 * 0.4) * uLampOn);
-          vA = active * lifeFade * smoothstep(0.003, 0.02, h) * mix(0.45, 0.88, aRand.y);
+          float lifeFade = exp(-uBeatAge * 1.9);
+          float dL1 = exp(-length(p - uLamp1) * 0.055);
+          float dL2 = exp(-length(p - uLamp2) * 0.055);
+          vCol = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.84, 0.58), (dL1 * 0.75 + dL2 * 0.45) * uLampOn);
+          vA = active * lifeFade * smoothstep(0.002, 0.025, h + 0.012) * mix(0.45, 0.92, aRand.y) * uBeatAmp;
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
           if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }
@@ -453,11 +453,11 @@ export class Stage {
         varying vec2 vUv; varying float vA; varying vec3 vCol;
         void main() {
           float r = length(vUv * 2.0 - 1.0);
-          float drop = 1.0 - smoothstep(0.15, 0.95, r);
-          float spec = (1.0 - smoothstep(0.0, 0.42, length(vUv - vec2(0.38, 0.65)))) * 0.35;
-          float a = drop * vA;
+          float drop = 1.0 - smoothstep(0.12, 0.96, r);
+          float core = (1.0 - smoothstep(0.0, 0.45, r)) * 0.65;
+          float a = (drop * 0.75 + core) * vA;
           if (a < 0.01) discard;
-          gl_FragColor = vec4(vCol + spec, a);
+          gl_FragColor = vec4(vCol * a, 1.0);
         }
       `,
     });
@@ -485,6 +485,7 @@ export class Stage {
         ...this.common,
         uPulse: { value: 0 },
         uBeatAge: { value: 9 },
+        uBeatAmp: { value: 1 },
       },
       transparent: true,
       depthWrite: false,
@@ -492,22 +493,22 @@ export class Stage {
       vertexShader: `
         attribute vec3 aOrigin, aNorm;
         attribute vec4 aRand;
-        uniform float uTime, uPulse, uBeatAge, uFrost, uLampOn;
+        uniform float uTime, uPulse, uBeatAge, uBeatAmp, uFrost, uLampOn;
         varying vec2 vUv; varying float vA; varying vec3 vCol;
         void main() {
           vUv = uv;
-          float active = step(uBeatAge, 0.95) * (1.0 - uFrost * 0.7);
-          float rise = (0.015 + uBeatAge * mix(0.14, 0.28, aRand.y)) * (0.65 + 0.55 * uPulse);
+          float active = step(uBeatAge, 1.15) * (1.0 - uFrost * 0.65);
+          float rise = (0.025 + uBeatAge * mix(0.24, 0.52, aRand.y)) * (0.65 + 0.55 * uBeatAmp);
           vec3 p = aOrigin + normalize(aNorm) * rise;
-          p.x += sin(uTime * 3.0 + aRand.z * 20.0) * 0.025 * uBeatAge;
-          float size = mix(0.06, 0.14, aRand.w) * (0.7 + uBeatAge * 1.4);
+          p.x += sin(uTime * 3.2 + aRand.z * 20.0) * 0.035 * uBeatAge;
+          float size = mix(0.11, 0.22, aRand.w) * (0.75 + uBeatAge * 1.1);
           vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
           vec3 wp = p + right * position.x * size + up * position.y * size;
 
-          float env = smoothstep(0.0, 0.05, uBeatAge) * exp(-uBeatAge * 2.3);
-          vCol = mix(vec3(0.68, 0.74, 0.84), vec3(0.92, 0.82, 0.70), 0.35 * uLampOn);
-          vA = active * env * mix(0.045, 0.095, aRand.x);
+          float env = smoothstep(0.0, 0.04, uBeatAge) * exp(-uBeatAge * 1.85);
+          vCol = mix(vec3(0.70, 0.77, 0.88), vec3(0.94, 0.84, 0.72), 0.35 * uLampOn);
+          vA = active * env * mix(0.08, 0.17, aRand.x) * uBeatAmp;
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
           if (vA < 0.004) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }
@@ -821,12 +822,14 @@ export class Stage {
     const dropU = (this.bassDroplets.material as THREE.ShaderMaterial).uniforms;
     dropU.uPulse.value = env.pulse;
     dropU.uBeatAge.value = env.beatAge;
-    this.bassDroplets.visible = env.beatAge < 0.75;
+    dropU.uBeatAmp.value = env.beatAmp;
+    this.bassDroplets.visible = env.beatAge < 1.05;
 
     const mistU = (this.bassMist.material as THREE.ShaderMaterial).uniforms;
     mistU.uPulse.value = env.pulse;
     mistU.uBeatAge.value = env.beatAge;
-    this.bassMist.visible = env.beatAge < 0.95;
+    mistU.uBeatAmp.value = env.beatAmp;
+    this.bassMist.visible = env.beatAge < 1.15;
 
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;

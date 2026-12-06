@@ -287,31 +287,40 @@ function triggerFreeze() {
 
 // ---------------- beat-drop pulse (10ms-measured transients with 75ms AV latency lead) ----------------
 const BEAT_DROPS: [number, number][] = [
-  [28.34, 0.72],
-  [29.21, 0.42],
-  [31.82, 0.94],
-  [32.70, 0.52],
+  [28.34, 0.75],
+  [29.21, 0.50],
+  [31.82, 0.95],
+  [32.26, 0.52],
+  [32.70, 0.62],
+  [33.15, 0.50],
   [34.03, 0.96],
-  [34.45, 0.48],
+  [34.45, 0.62],
+  [34.90, 0.54],
   [35.36, 1.00],
-  [36.25, 0.52],
+  [35.80, 0.56],
+  [36.25, 0.65],
+  [36.90, 0.54],
   [37.57, 1.00],
+  [38.00, 0.60],
 ];
 const AV_LEAD = 0.075;
-function beatDropAt(t: number): { pulse: number; sub: number; beatAge: number } {
+function beatDropAt(t: number): { pulse: number; sub: number; beatAge: number; beatAmp: number } {
   const lt = t + AV_LEAD;
-  if (lt < 28.0 || lt > 39.6) return { pulse: 0, sub: 0, beatAge: 9 };
+  if (lt < 28.0 || lt > 39.8) return { pulse: 0, sub: 0, beatAge: 9, beatAmp: 0 };
   let peak = 0;
   let sub = 0;
   let minAge = 9;
+  let minAmp = 0;
   for (const [bt, amp] of BEAT_DROPS) {
     const age = lt - bt;
-    if (age >= -0.015 && age < 0.75) {
+    if (age >= -0.015 && age < 1.15) {
       const a = Math.max(0, age + 0.015);
-      if (a < minAge) minAge = a;
+      if (a < minAge) {
+        minAge = a;
+        minAmp = amp;
+      }
       const env = smooth(a / 0.012) * Math.exp(-a * 6.5) * amp;
       if (env > peak) peak = env;
-      // Rapid subwoofer cone excursion (multi-frequency oscillation pushing forward/back)
       sub += env * Math.sin(a * 115.0 + 0.4);
     }
   }
@@ -319,6 +328,7 @@ function beatDropAt(t: number): { pulse: number; sub: number; beatAge: number } 
     pulse: Math.min(1, peak),
     sub: Math.max(-1, Math.min(1, sub)),
     beatAge: minAge,
+    beatAmp: minAmp,
   };
 }
 
@@ -374,7 +384,8 @@ function frame(dt: number) {
   const pulse = beat.pulse * S.mix;
   const sub = beat.sub * S.mix;
   const beatAge = S.mix > 0.1 ? beat.beatAge : 9;
-  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, dt }, dayState, camera.aspect);
+  const beatAmp = beat.beatAmp * S.mix;
+  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, beatAmp, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();
   renderer.render(stage.scene, camera);
