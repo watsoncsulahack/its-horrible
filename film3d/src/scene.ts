@@ -13,7 +13,7 @@ float nn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
 float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*nn(p); p=p*2.03+vec2(17.1,9.2); a*=0.5; } return s; }
 `;
 
-export type Env = { t: number; rain: number; frost: number; energy: number; dt: number };
+export type Env = { t: number; rain: number; frost: number; energy: number; pulse: number; dt: number };
 
 export class Stage {
   scene = new THREE.Scene();
@@ -409,8 +409,16 @@ export class Stage {
     g.setAttribute("position", base.getAttribute("position"));
     g.setAttribute("uv", base.getAttribute("uv"));
     const r = new Float32Array(n * 4);
-    for (let i = 0; i < n * 4; i++) r[i] = Math.random();
+    const gate = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      r[i * 4 + 0] = Math.random();
+      r[i * 4 + 1] = Math.random();
+      r[i * 4 + 2] = Math.random();
+      r[i * 4 + 3] = Math.random();
+      gate[i] = Math.random();
+    }
     g.setAttribute("aRand", new THREE.InstancedBufferAttribute(r, 4));
+    g.setAttribute("aGate", new THREE.InstancedBufferAttribute(gate, 1));
     g.instanceCount = n;
     const bb = new THREE.Box3().setFromObject(this.bench);
     const m = new THREE.ShaderMaterial({
@@ -424,15 +432,16 @@ export class Stage {
       blending: THREE.AdditiveBlending,
       vertexShader: `
         attribute vec4 aRand;
+        attribute float aGate;
         uniform float uTime, uRain, uFrost, uFall, uLampOn, uRainVis; uniform vec4 uBurst; uniform vec3 uLamp1, uLamp2, uRainCol;
         uniform vec3 uBenchMin, uBenchMax;
         varying vec2 vUv; varying float vA; varying vec3 vCol;
         void main(){
           vUv = uv;
-          // volume: in front of and behind the bench, denser near the camera
+          // volume: in front of and behind the bench, denser near the camera, centered around camera X
           float zz = mix(-1.6, -17.0, pow(aRand.z, 1.2));
-          float span = 2.0 + (-zz)*0.62;
-          vec3 o = vec3((aRand.x-0.5)*span*2.0, 0.0, zz);
+          float span = 2.6 + (-zz)*0.68;
+          vec3 o = vec3(cameraPosition.x * 0.7 + (aRand.x-0.5)*span*2.0, 0.0, zz);
           float H = 7.5;
           float sp0 = mix(7.0, 9.5, aRand.w);
           float speed = sp0;
@@ -441,27 +450,27 @@ export class Stage {
           vec3 vel = vec3(-0.9 - 0.4*uRain, -speed, 0.25);
           p.x += (y - H*0.5) * vel.x/sp0 * (1.0 - uFrost);
           // snow/ice flakes tumble and drift instead of streaking
-          p.x += sin(uTime*1.1 + aRand.x*40.0 + y*0.8)*0.28*uFrost;
+          p.x += sin(uTime*1.1 + aGate*40.0 + y*0.8)*0.28*uFrost;
           p.z += cos(uTime*0.9 + aRand.w*30.0 + y*0.6)*0.18*uFrost;
           // burst: push drops away from the tap point
           float age = uTime - uBurst.w;
           vec3 bd = p - uBurst.xyz; float bl = length(bd.xz);
-          float imp = exp(-age*3.5) * step(0.0, age) * smoothstep(3.0, 0.0, bl);
+          float imp = exp(-age*3.5) * step(0.0, age) * (1.0 - smoothstep(0.0, 3.0, bl));
           p.xz += normalize(bd.xz + 1e-4) * imp * 1.1;
           vec3 dir = normalize(vel);
           float len = mix(mix(0.18, 0.42, aRand.w), 0.012 + 0.012*aRand.w, uFrost);
           vec3 vv = normalize(cameraPosition - p);
           vec3 side = normalize(cross(dir, vv));
-          float wdt = mix(mix(0.004, 0.008, aRand.x), 0.011 + 0.014*aRand.x, uFrost) * (1.0 + (-zz)*mix(0.06, 0.035, uFrost));
+          float wdt = mix(mix(0.004, 0.008, aGate), 0.011 + 0.014*aGate, uFrost) * (1.0 + (-zz)*mix(0.06, 0.035, uFrost));
           vec3 wp = p + dir*position.y*len + side*position.x*wdt*2.0;
-          // density follows rain level; no drops through the seat
-          float on = step(aRand.x*0.97 + aRand.y*0.03, uRain*1.05 + 0.04);
+          // independent gate -> evenly applied across the entire screen width at any rain intensity!
+          float on = step(aGate, uRain*1.05 + 0.04);
           bool inBench = all(greaterThan(p, uBenchMin - vec3(0.0,1.0,0.0))) && all(lessThan(p, uBenchMax));
           on *= inBench ? 0.0 : 1.0;
           // lit by the lamp cones
           vec3 lv = p - uLamp1; float along = -lv.y; float rad = length(lv.xz);
-          float cone1 = step(0.0, along) * smoothstep(along*0.6, along*0.25, rad);
-          vec3 lv2 = p - uLamp2; float cone2 = step(0.0, -lv2.y) * smoothstep(-lv2.y*0.6, -lv2.y*0.25, length(lv2.xz));
+          float cone1 = step(0.0, along) * (1.0 - smoothstep(along*0.25, along*0.6, rad));
+          vec3 lv2 = p - uLamp2; float cone2 = step(0.0, -lv2.y) * (1.0 - smoothstep(-lv2.y*0.25, -lv2.y*0.6, length(lv2.xz)));
           vCol = uRainCol + vec3(1.0,0.72,0.42)*(cone1*1.4 + cone2*0.8)*uLampOn;
           vCol = mix(vCol, vec3(0.85,0.92,1.0), uFrost*0.7);
           vA = on * uRainVis * mix(mix(0.08, 0.2, aRand.y), 0.5, uFrost) * smoothstep(1.4, 3.5, -zz + 0.6) * (1.0 + imp*1.5) * smoothstep(0.0, 0.25, y);
@@ -474,7 +483,7 @@ export class Stage {
           float x = abs(vUv.x*2.0-1.0);
           float rr = length(vUv*2.0-1.0);
           float streak = (1.0 - x*x) * smoothstep(0.0, 0.35, vUv.y);
-          float flake = smoothstep(1.0, 0.15, rr);
+          float flake = 1.0 - smoothstep(0.15, 1.0, rr);
           float a = mix(streak, flake, uFrost) * vA;
           gl_FragColor = vec4(vCol*a, 1.0);
         }`,
@@ -492,8 +501,16 @@ export class Stage {
     g.setAttribute("position", base.getAttribute("position"));
     g.setAttribute("uv", base.getAttribute("uv"));
     const r = new Float32Array(n * 4);
-    for (let i = 0; i < n * 4; i++) r[i] = Math.random();
+    const gate = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      r[i * 4 + 0] = Math.random();
+      r[i * 4 + 1] = Math.random();
+      r[i * 4 + 2] = Math.random();
+      r[i * 4 + 3] = Math.random();
+      gate[i] = Math.random();
+    }
     g.setAttribute("aRand", new THREE.InstancedBufferAttribute(r, 4));
+    g.setAttribute("aGate", new THREE.InstancedBufferAttribute(gate, 1));
     g.instanceCount = n;
     const bb = new THREE.Box3().setFromObject(this.bench);
     const m = new THREE.ShaderMaterial({
@@ -507,6 +524,7 @@ export class Stage {
       blending: THREE.AdditiveBlending,
       vertexShader: `
         attribute vec4 aRand;
+        attribute float aGate;
         uniform float uTime, uRain, uFrost, uSeatY, uRainVis, uLampOn; uniform vec4 uSeat; uniform vec4 uBurst; uniform vec3 uLamp1;
         varying vec2 vUv; varying float vPh; varying float vA; varying vec3 vCol;
         void main(){
@@ -519,7 +537,7 @@ export class Stage {
           vec3 c;
           float onSeat = step(aRand.w, 0.22);
           if (onSeat > 0.5) c = vec3(mix(uSeat.x, uSeat.y, j.x), uSeatY, mix(uSeat.z, uSeat.w, j.y));
-          else c = vec3((j.x-0.5)*7.0, 0.004, mix(-1.6, -10.0, j.y));
+          else c = vec3((j.x-0.5)*9.0, 0.004, mix(-1.6, -12.0, j.y));
           float size = mix(0.05, 0.14, aRand.y) * (0.4 + ph);
           // the burst instance: first 6 instances ring out from the tap point
           float age = uTime - uBurst.w;
@@ -527,7 +545,7 @@ export class Stage {
             c = uBurst.xyz + vec3(0.0, 0.01, 0.0); ph = age/0.9; size = 0.25 + float(gl_InstanceID)*0.22*ph + ph*0.9;
           }
           vPh = ph;
-          float on = step(aRand.x, uRain*1.1) * (1.0 - uFrost*0.8) * uRainVis;
+          float on = step(aGate, uRain*1.1) * (1.0 - uFrost*0.8) * uRainVis;
           if (gl_InstanceID < 6 && age >= 0.0 && age < 0.9) on = 1.0;
           vA = on;
           float l = exp(-length(c - vec3(uLamp1.x, 0.0, uLamp1.z))*0.12);
@@ -540,8 +558,8 @@ export class Stage {
         varying vec2 vUv; varying float vPh; varying float vA; varying vec3 vCol;
         void main(){
           float r = length(vUv*2.0-1.0);
-          float ring = smoothstep(0.16, 0.0, abs(r - 0.82)) * (1.0 - vPh);
-          float core = smoothstep(0.35, 0.0, r) * smoothstep(0.25, 0.0, vPh) * 0.8;
+          float ring = (1.0 - smoothstep(0.0, 0.16, abs(r - 0.82))) * (1.0 - vPh);
+          float core = (1.0 - smoothstep(0.0, 0.35, r)) * (1.0 - smoothstep(0.0, 0.25, vPh)) * 0.8;
           float a = (ring*0.5 + core) * vA;
           gl_FragColor = vec4(vCol*a, 1.0);
         }`,
@@ -563,10 +581,23 @@ export class Stage {
     c.uDeWarm.value = day.deWarm; c.uSkyK.value = day.skyK; c.uSkyTop.value.copy(day.skyTop); c.uSkyHor.value.copy(day.skyHor); c.uHaze.value = day.haze;
     c.uLampOn.value = day.lamp; c.uFogCol.value.copy(day.fogCol); c.uFogK.value = day.fogK;
     c.uRainVis.value = day.rainVis; c.uRainCol.value.copy(day.rainCol); c.uVig.value = day.vig;
+    // Chair beat-drop pulse: scales smoothly around the bench's planted base
+    const p = env.pulse;
+    const sx = 1 + p * 0.045;
+    const sy = 1 + p * 0.075;
+    const sz = 1 + p * 0.045;
+    const px = BENCH_CENTER.x;
+    const pz = Z_SEAT_FRONT - SEAT_DEPTH * 0.5;
+    this.bench.scale.set(sx, sy, sz);
+    this.bench.position.set(px * (1 - sx), 0, pz * (1 - sz));
+    this.benchMirror.scale.set(sx, -sy, sz);
+    this.benchMirror.position.set(px * (1 - sx), 0, pz * (1 - sz));
+
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;
       u.uTime.value = env.t;
       u.uWet.value = (1 - env.frost * 0.7) * day.refl;
+      u.uPulse.value = p;
       u.uGain.value.copy(day.benchGain);
     }
     // the frost plate shader / cold mist card only exist while there is frost

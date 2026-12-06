@@ -80,6 +80,7 @@ export type BenchUniforms = {
   uWet: { value: number };
   uMirror: { value: number };
   uTime: { value: number };
+  uPulse: { value: number };
 };
 
 /** MeshStandardMaterial with the photo projected on it from the reference camera. */
@@ -94,6 +95,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
     uWet: { value: 1 },
     uMirror: { value: mirror ? 1 : 0 },
     uTime: { value: 0 },
+    uPulse: { value: 0 },
     uGain: { value: new THREE.Vector3(1, 1, 1) },
     uNoise: { value: noise },
   } as any;
@@ -122,7 +124,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
       .replace(
         "#include <common>",
         `#include <common>
-        uniform vec4 uRect; uniform float uBake; uniform float uFrost; uniform float uWet; uniform float uMirror; uniform float uTime; uniform vec3 uGain; uniform sampler2D uNoise;
+        uniform vec4 uRect; uniform float uBake; uniform float uFrost; uniform float uWet; uniform float uMirror; uniform float uTime; uniform float uPulse; uniform vec3 uGain; uniform sampler2D uNoise;
         varying vec4 vRefClip; varying vec3 vWPos;
         vec3 photoCol;
         float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
@@ -166,7 +168,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance = photoCol * uBake * uGain + vec3(0.7,0.85,1.0)*glint;`,
+        totalEmissiveRadiance = photoCol * (uBake + uPulse * 0.28) * uGain + vec3(0.7,0.85,1.0)*glint + vec3(1.0, 0.78, 0.5) * uPulse * 0.14;`,
       )
       .replace(
         "#include <dithering_fragment>",

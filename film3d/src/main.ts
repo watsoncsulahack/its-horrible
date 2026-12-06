@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { SHOTS, DURATION, shotAt, energyAt, smooth } from "../../src/film/cut";
-import { refCam, LOOK_TARGET, PHOTO_HFOV, PHOTO_VFOV, FOV_V, CAM_H } from "./geo";
+import { refCam, LOOK_TARGET, BENCH_CENTER, PHOTO_HFOV, PHOTO_VFOV, FOV_V, CAM_H } from "./geo";
 import { Stage } from "./scene";
 import { viewIsClean, viewWhy } from "./view";
 import { makeNoiseTexture } from "./noise";
@@ -285,6 +285,33 @@ function triggerFreeze() {
   if ("vibrate" in navigator) navigator.vibrate?.(12);
 }
 
+// ---------------- beat-drop pulse (synced to late-song bass hits in its-horrible.mp3) ----------------
+const BEAT_DROPS: [number, number][] = [
+  [28.35, 0.72],
+  [31.80, 0.92],
+  [32.70, 0.52],
+  [34.05, 0.96],
+  [34.45, 0.54],
+  [35.35, 1.00],
+  [36.25, 0.54],
+  [37.55, 1.00],
+];
+let lastDropBeatIdx = -1;
+function beatPulseAt(t: number): number {
+  if (t < 28.0 || t > 39.8) return 0;
+  let peak = 0;
+  for (const [bt, amp] of BEAT_DROPS) {
+    const age = t - bt;
+    if (age >= -0.02 && age < 0.85) {
+      const a = Math.max(0, age + 0.02);
+      const env = smooth(a / 0.035) * Math.exp(-a * 6.5) * amp;
+      if (env > peak) peak = env;
+    }
+  }
+  const sustain = t >= 31.6 && t <= 38.4 ? Math.max(0, (energyAt(t) - 0.44) * 0.55) : 0;
+  return Math.min(1, Math.max(peak, sustain));
+}
+
 // ---------------- frame ----------------
 const dayState = makeDayState();
 let last = performance.now();
@@ -330,7 +357,20 @@ function frame(dt: number) {
   const frost = Math.max(frostAuto(S.t) * S.mix, frostManual(S.fx - S.manualFrostAt), (window as any).__frostForce ?? 0);
   S.frost = frost;
   const rain = Math.max(rain0, 0.3 * frost);
-  stage.update({ t: S.fx, rain, frost, energy, dt }, dayState, camera.aspect);
+  const pulse = beatPulseAt(S.t) * S.mix;
+  if (S.playing) {
+    let hitIdx = -1;
+    for (let i = 0; i < BEAT_DROPS.length; i++) {
+      if (S.t >= BEAT_DROPS[i][0] && S.t - BEAT_DROPS[i][0] < 0.15) hitIdx = i;
+    }
+    if (hitIdx !== -1 && hitIdx !== lastDropBeatIdx && BEAT_DROPS[hitIdx][1] >= 0.85) {
+      stage.burst(BENCH_CENTER, S.fx);
+    }
+    lastDropBeatIdx = hitIdx;
+  } else {
+    lastDropBeatIdx = -1;
+  }
+  stage.update({ t: S.fx, rain, frost, energy, pulse, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();
   renderer.render(stage.scene, camera);
