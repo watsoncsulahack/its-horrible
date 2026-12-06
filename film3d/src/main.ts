@@ -287,41 +287,29 @@ function triggerFreeze() {
 }
 let manualBassAt = -100;
 
-// ---------------- beat-drop pulse (10ms-measured transients with 75ms AV latency lead) ----------------
+// ---------------- beat-drop pulse (exact <110Hz heavy bass slam timestamps from its-horrible.mp3) ----------------
 const BEAT_DROPS: [number, number][] = [
-  [28.34, 0.75],
-  [29.21, 0.50],
-  [31.82, 0.95],
-  [32.26, 0.52],
-  [32.70, 0.62],
-  [33.15, 0.50],
-  [34.03, 0.96],
-  [34.45, 0.62],
-  [34.90, 0.54],
+  [28.34, 0.90],
+  [31.82, 0.92],
+  [34.04, 0.95],
   [35.36, 1.00],
-  [35.80, 0.56],
-  [36.25, 0.65],
-  [36.90, 0.54],
   [37.57, 1.00],
-  [38.00, 0.60],
 ];
-const AV_LEAD = 0.075;
 function beatDropAt(t: number): { pulse: number; sub: number; beatAge: number; beatAmp: number } {
-  const lt = t + AV_LEAD;
-  if (lt < 28.0 || lt > 39.8) return { pulse: 0, sub: 0, beatAge: 9, beatAmp: 0 };
+  if (t < 28.25 || t > 39.2) return { pulse: 0, sub: 0, beatAge: 9, beatAmp: 0 };
   let peak = 0;
   let sub = 0;
   let minAge = 9;
   let minAmp = 0;
   for (const [bt, amp] of BEAT_DROPS) {
-    const age = lt - bt;
-    if (age >= -0.015 && age < 1.15) {
-      const a = Math.max(0, age + 0.015);
+    const age = t - bt;
+    if (age >= -0.008 && age < 1.15) {
+      const a = Math.max(0, age + 0.008);
       if (a < minAge) {
         minAge = a;
         minAmp = amp;
       }
-      const env = smooth(a / 0.012) * Math.exp(-a * 6.5) * amp;
+      const env = smooth(a / 0.012) * Math.exp(-a * 5.2) * amp;
       if (env > peak) peak = env;
       sub += env * Math.sin(a * 115.0 + 0.4);
     }
@@ -340,10 +328,12 @@ let last = performance.now();
 function frame(dt: number) {
   dt = Math.min(dt, 0.1);
   S.fx += dt;
-  // Smooth 60fps song clock synced to audio.currentTime (avoids mobile audio.currentTime quantization lag)
+  // Tight 60fps PLL song clock locked cleanly to audio.currentTime (eliminates quantization step + beat drift)
   if (S.playing && !audio.paused) {
-    S.t += dt;
-    if (Math.abs(S.t - audio.currentTime) > 0.045) S.t = audio.currentTime;
+    const ct = audio.currentTime;
+    const err = ct - S.t;
+    if (Math.abs(err) > 0.05) S.t = ct;
+    else S.t += dt + err * Math.min(1, dt * 15);
   }
   S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / (S.playing ? 0.25 : 0.9)));
   // inertia only after release; idle -> drift back to the director's framing (only while playing)

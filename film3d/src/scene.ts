@@ -227,23 +227,25 @@ export class Stage {
           vec3 evalPlate(vec2 puv, vec2 wpOff) {
             vec2 cuv = clamp(puv, vec2(0.002), vec2(0.996));
             vec3 col = texture2D(map, cuv).rgb;
-            if (vPhotoV > 0.90) {
-              float ext = smoothstep(0.90, 1.06, vPhotoV);
+            if (vPhotoV > 0.86) {
+              // Extend foreground wet cracked asphalt purely in world meters before reaching the UV clamp at 0.996
+              float ext = smoothstep(0.86, 0.992, vPhotoV);
+              float sx = clamp(cuv.x, 0.14, 0.86);
+              // Broad multi-tap color match along the lower road band (averages out cracks so zero vertical stripes project)
+              vec3 broad = (
+                texture2D(map, vec2(sx - 0.12, 0.04)).rgb +
+                texture2D(map, vec2(sx,        0.04)).rgb +
+                texture2D(map, vec2(sx + 0.12, 0.04)).rgb +
+                texture2D(map, vec2(sx - 0.12, 0.10)).rgb +
+                texture2D(map, vec2(sx,        0.10)).rgb +
+                texture2D(map, vec2(sx + 0.12, 0.10)).rgb
+              ) / 6.0;
               vec2 wp = vWP.xz + wpOff;
-              vec2 tA = abs(fract(wp * vec2(0.32, 0.28) + vec2(0.25, 0.13)) * 2.0 - 1.0);
-              vec2 tB = abs(fract(vec2(wp.x * 0.25 + wp.y * 0.15, -wp.x * 0.15 + wp.y * 0.25) + 0.61) * 2.0 - 1.0);
-              vec2 uvA = vec2(mix(0.32, 0.68, tA.x), mix(0.02, 0.16, tA.y));
-              vec2 uvB = vec2(mix(0.32, 0.68, tB.x), mix(0.02, 0.16, tB.y));
-              float bm = smoothstep(0.28, 0.72, texture2D(uNoise, wp * 0.16).r);
-              vec3 asp = mix(texture2D(map, uvA).rgb, texture2D(map, uvB).rgb, bm);
-              vec3 seamRef = (
-                texture2D(map, vec2(clamp(cuv.x - 0.04, 0.02, 0.98), 0.025)).rgb +
-                texture2D(map, vec2(clamp(cuv.x,        0.02, 0.98), 0.025)).rgb +
-                texture2D(map, vec2(clamp(cuv.x + 0.04, 0.02, 0.98), 0.025)).rgb
-              ) / 3.0;
-              float refL = dot(seamRef, vec3(0.299, 0.587, 0.114));
-              float aspL = max(0.04, dot(asp, vec3(0.299, 0.587, 0.114)));
-              asp *= clamp(refL / aspL, 0.6, 1.5);
+              float grain = (texture2D(uNoise, wp * 4.5).r - 0.5) * 0.22 + (texture2D(uNoise, wp * 13.0).g - 0.5) * 0.16;
+              vec2 cw = (texture2D(uNoise, wp * 0.55).rg - 0.5) * 0.35;
+              float crack = 1.0 - smoothstep(0.01, 0.07, texture2D(uNoise, wp * 0.36 + cw).b);
+              float wetSpot = smoothstep(0.42, 0.72, texture2D(uNoise, wp * 0.22 + 0.3).r);
+              vec3 asp = broad * (0.94 + grain - wetSpot * 0.14) * (1.0 - crack * 0.58);
               col = mix(col, asp, ext);
             }
             return col;
