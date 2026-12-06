@@ -4,8 +4,9 @@ import { refCam, LOOK_TARGET, PHOTO_HFOV, FOV_V, CAM_H } from "./geo";
 import { Stage } from "./scene";
 import { viewIsClean, viewWhy } from "./view";
 import { makeNoiseTexture } from "./noise";
-import { CYCLE_SECONDS, START_PHASE, evalDay, makeDayState } from "./day";
+import { CYCLE_SECONDS, DAY_STOPS, START_PHASE, evalDay, makeDayState, phaseLabel } from "./day";
 import { WeatherSystem, type WeatherMode } from "./weather";
+import { SeasonSystem, type Season } from "./seasons";
 
 declare const __BUILD__: string;
 const V = `?v=${__BUILD__}`;
@@ -15,7 +16,7 @@ const FIXED_DPR = qs.has("fixed");
 const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
 const MAX_DPR = 1.5;
 
-// ---------------- renderer ----------------
+// ---------------- renderer (linear PBR + ACES Filmic tone mapping) ----------------
 const canvas = document.getElementById("gl") as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({
   canvas,
@@ -25,7 +26,8 @@ const renderer = new THREE.WebGLRenderer({
   stencil: false,
 });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.NoToneMapping;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
@@ -37,8 +39,8 @@ const camera = new THREE.PerspectiveCamera(FOV_V, 1, 0.05, 420);
 
 // ---------------- state ----------------
 const S = {
-  t: 0, // SONG position (s)
-  fx: 0, // AMBIENT clock (s)
+  t: 0,
+  fx: 0,
   playing: false,
   cx: 0, cy: 0, cs: 1,
   yaw: 0, pitch: 0, zoom: 1,
@@ -50,8 +52,9 @@ const S = {
   manualFrostAt: -1e9,
   mix: 0,
   dayShift: 0,
+  dayShiftTarget: 0,
   phase: START_PHASE,
-  lim: { yawLo: 0.5, yawHi: 0.5, pitchLo: 0.14, pitchHi: 0.22, zmin: 1 },
+  lim: { yawLo: 0.5, yawHi: 0.5, pitchLo: 0.11, pitchHi: 0.22, zmin: 1 },
   limAt: -1e9,
   limSig: "",
   shown: { yaw: 0, pitch: 0, zoom: 1 },
@@ -84,13 +87,11 @@ const load = (u: string) =>
   new Promise<THREE.Texture>((res, rej) => loader.load(u + V, res, undefined, rej));
 let stage: Stage;
 const weather = new WeatherSystem();
+const seasons = new SeasonSystem();
 
 async function boot() {
-  const [bg, chair] = await Promise.all([load("/scenes/wide.jpg"), load("/scenes/chair.png")]);
-  bg.colorSpace = chair.colorSpace = THREE.SRGBColorSpace;
-  chair.anisotropy = 4;
-  chair.generateMipmaps = true;
-
+  const bg = await load("/scenes/wide.jpg");
+  bg.colorSpace = THREE.SRGBColorSpace;
   const pm = new THREE.PMREMGenerator(renderer);
   const envSrc = bg.clone();
   envSrc.mapping = THREE.EquirectangularReflectionMapping;
@@ -100,7 +101,7 @@ async function boot() {
   bg.dispose();
 
   const noise = makeNoiseTexture();
-  stage = new Stage({ chair, env, noise }, { mobile: isTouch });
+  stage = new Stage({ env, noise }, { mobile: isTouch });
   stage.scene.environment = env;
   stage.scene.background = new THREE.Color(0x0b0d10);
   resize();
@@ -257,6 +258,19 @@ function rubber(v: number, max: number) {
   return Math.sign(v) * (max + (a - max) * 0.25);
 }
 
+// ---------------- time-of-day cycling (triggered by tapping sky/background) ----------------
+let stopIdx = 0;
+function advanceTimeOfDay() {
+  const curName = phaseLabel(S.phase);
+  const idx = DAY_STOPS.findIndex((s) => s.name === curName);
+  stopIdx = (idx >= 0 ? idx + 1 : stopIdx + 1) % DAY_STOPS.length;
+  const targetPhase = DAY_STOPS[stopIdx].phase;
+  // Shortest forward wrap delta in phase [0, 1)
+  let delta = targetPhase - S.phase;
+  if (delta <= 0.02) delta += 1;
+  S.dayShiftTarget += delta * CYCLE_SECONDS;
+}
+
 // ---------------- frost envelopes ----------------
 function frostAuto(t: number) {
   const f = SHOTS.find((x) => x.frost);
@@ -283,6 +297,9 @@ function frame(dt: number) {
   if (S.playing && !audio.paused) S.t = audio.currentTime;
   S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / 0.9));
 
+  // Smooth glide toward target Time-of-Day when tapped
+  S.dayShift += (S.dayShiftTarget - S.dayShift) * (1 - Math.exp(-dt * 2.8));
+
   const L = S.lim;
   if (!S.dragging) {
     const k = Math.exp(-dt / 0.35);
@@ -307,18 +324,19 @@ function frame(dt: number) {
   const shot = direct(dt);
   const sh = shotAt(S.t);
 
-  // ---- time-of-day lighting cycle ----
+  // ---- time of day & seasons & weather ----
   S.phase = ((START_PHASE + (S.fx + S.dayShift) / CYCLE_SECONDS) % 1 + 1) % 1;
   evalDay(S.phase, S.fx, dayState);
-
-  // ---- dynamic weather & storm cycle ----
+  const seasonState = seasons.update(dt);
   const wState = weather.update(S.fx, dt);
+
   const songRain = Math.min(1, sh.rain * 1.15 + energyAt(S.t) * 0.25);
   const baseRain = weather.mode === "auto"
-    ? wState.rain + (songRain - wState.rain) * S.mix
+    ? (wState.rain * 0.72 + seasonState.rainBias * 0.28) + (songRain - wState.rain) * S.mix
     : wState.rain;
   const energy = 0.12 + (energyAt(S.t) - 0.12) * S.mix;
   const frost = Math.max(
+    seasonState.frost,
     wState.frost,
     frostAuto(S.t) * S.mix,
     frostManual(S.fx - S.manualFrostAt),
@@ -327,7 +345,7 @@ function frame(dt: number) {
   S.frost = frost;
   const rain = Math.max(baseRain, 0.34 * frost);
 
-  stage.update({ t: S.fx, rain, frost, energy, dt }, dayState, wState, camera, camera.aspect);
+  stage.update({ t: S.fx, rain, frost, energy, dt }, dayState, wState, seasonState, camera, camera.aspect);
   void shot;
   renderer.clear();
   renderer.render(stage.scene, camera);
@@ -350,29 +368,32 @@ function loop(now: number) {
   requestAnimationFrame(loop);
 }
 
-// ---------------- interactive raycast on objects ----------------
+// ---------------- interactive raycast on tap ----------------
 const ndc = new THREE.Vector2();
 const ray = new THREE.Raycaster();
-function interactAt(x: number, y: number) {
+function handleTapAt(x: number, y: number) {
   ndc.set((x / W) * 2 - 1, -(y / H) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const hits = ray.intersectObjects(stage.pickables, false);
   if (hits.length > 0) {
     const hit = hits[0];
     const kind = hit.object.userData?.kind as "bench" | "lamp" | "tree" | "road" | undefined;
-    if (kind === "lamp") {
-      stage.interact("lamp", hit.point, S.fx, S.frost, { lampIdx: hit.object.userData.lampIdx });
+    if (kind === "bench") {
+      // Tapping the chair cycles the Season!
+      const nextSeason = seasons.cycle();
+      stage.interact("bench", hit.point, S.fx, S.frost, { season: nextSeason });
+      showUI(3500);
       return;
     }
-    if (kind === "bench") {
-      stage.interact("bench", hit.point, S.fx, S.frost);
+    if (kind === "lamp") {
+      stage.interact("lamp", hit.point, S.fx, S.frost, { lampIdx: hit.object.userData.lampIdx });
       return;
     }
     if (kind === "tree") {
       const infos = stage.env3d.treeInfos.get(hit.object as THREE.InstancedMesh);
       const info = hit.instanceId !== undefined && infos ? infos[hit.instanceId] : undefined;
       const p = info ? info.position.clone().setY(info.height * 0.55) : hit.point;
-      stage.interact("tree", p, S.fx, S.frost);
+      stage.interact("tree", p, S.fx, S.frost, { season: seasons.target });
       return;
     }
     if (kind === "road") {
@@ -380,14 +401,15 @@ function interactAt(x: number, y: number) {
       return;
     }
   }
-  // Ray missed foreground/ground -> user touched the sky/clouds!
-  weather.triggerLightning(ray.ray.direction, S.fx);
+  // Tapping the sky / background cycles Time of Day (dusk -> night -> dawn -> day -> evening)!
+  advanceTimeOfDay();
   stage.interact("sky", ray.ray.at(28, new THREE.Vector3()), S.fx, S.frost);
+  showUI(3500);
 }
 
 const pointers = new Map<number, { x: number; y: number }>();
 let lpTimer = 0;
-let lpStart: { x: number; y: number } | null = null;
+let lpStart: { x: number; y: number; t: number } | null = null;
 let drag = { x: 0, y: 0, yaw: 0, pitch: 0, hist: [] as { t: number; x: number; y: number }[] };
 let pinch = { d: 0, zoom: 1, mx0: 0, mxPrev: 0, mode: 0 as 0 | 1 | 2 };
 const stageEl = document.getElementById("stage")!;
@@ -410,12 +432,11 @@ stageEl.addEventListener(
     showUI();
     if (pointers.size === 1) {
       clearTimeout(lpTimer);
-      lpStart = { x: e.clientX, y: e.clientY };
+      lpStart = { x: e.clientX, y: e.clientY, t: performance.now() };
       lpTimer = window.setTimeout(() => { if (pointers.size === 1 && lpStart) triggerFreeze(); }, 520);
       S.dragging = true;
       S.vYaw = S.vPitch = 0;
       drag = { x: e.clientX, y: e.clientY, yaw: S.yaw, pitch: S.pitch, hist: [{ t: e.timeStamp, x: e.clientX, y: e.clientY }] };
-      interactAt(e.clientX, e.clientY);
       if (MANUAL) frame(0);
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
@@ -450,7 +471,7 @@ stageEl.addEventListener(
         else if (Math.abs(mx - pinch.mx0) > 14) { pinch.mode = 2; pinch.mxPrev = mx; }
       }
       if (pinch.mode === 1) S.zoom = Math.min(2.4, Math.max(0.55, pinch.zoom * ratio));
-      else if (pinch.mode === 2) { S.dayShift += ((mx - pinch.mxPrev) / W) * CYCLE_SECONDS * 0.5; pinch.mxPrev = mx; }
+      else if (pinch.mode === 2) { S.dayShiftTarget += ((mx - pinch.mxPrev) / W) * CYCLE_SECONDS * 0.5; pinch.mxPrev = mx; }
       return;
     }
     const k = radPerPx();
@@ -466,10 +487,21 @@ stageEl.addEventListener(
 function endPointer(e: PointerEvent) {
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
-  clearTimeout(lpTimer); lpStart = null;
+  clearTimeout(lpTimer);
+  const tapCandidate = lpStart;
+  lpStart = null;
   S.lastInput = performance.now();
+
   if (pointers.size === 0) {
     S.dragging = false;
+    if (
+      tapCandidate &&
+      Math.hypot(e.clientX - tapCandidate.x, e.clientY - tapCandidate.y) < 10 &&
+      performance.now() - tapCandidate.t < 480
+    ) {
+      handleTapAt(e.clientX, e.clientY);
+      return;
+    }
     const recent = drag.hist.filter((p) => e.timeStamp - p.t < 70);
     const h = recent.length >= 2 ? recent : drag.hist.slice(-2);
     if (h.length >= 2) {
@@ -496,16 +528,24 @@ stageEl.addEventListener("wheel", (e) => {
 document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 
-// ---------------- UI: play, scrub, weather pill, lighting pill ----------------
+// ---------------- UI: play, scrub, season/weather/time pills ----------------
 const ui = document.getElementById("ui")!;
 const btn = document.getElementById("play")!;
 const bar = document.getElementById("bar")!;
 const fill = document.getElementById("fill")!;
 const lyricEl = document.getElementById("lyric")!;
+const seasonBtn = document.getElementById("season")!;
 const wxBtn = document.getElementById("wx")!;
 const todBtn = document.getElementById("tod")!;
 
 const WEATHER_ORDER: WeatherMode[] = ["auto", "drizzle", "storm", "freeze", "clear"];
+seasonBtn.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  const next = seasons.cycle();
+  stage.interact("bench", new THREE.Vector3(0, 0.5, -4.85), S.fx, S.frost, { season: next });
+  showUI(4000);
+});
 wxBtn.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -516,7 +556,7 @@ wxBtn.addEventListener("pointerdown", (e) => {
 todBtn.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   e.stopPropagation();
-  S.dayShift += CYCLE_SECONDS * 0.18;
+  advanceTimeOfDay();
   showUI(4000);
 });
 
@@ -584,19 +624,16 @@ bar.addEventListener("pointermove", (e) => { if (scrubbing) scrubTo(e.clientX); 
 bar.addEventListener("pointerup", () => { scrubbing = false; });
 bar.addEventListener("pointercancel", () => { scrubbing = false; });
 
-function phaseLabel(p: number) {
-  if (p < 0.14 || p >= 0.94) return "dusk";
-  if (p < 0.48) return "night";
-  if (p < 0.64) return "dawn";
-  if (p < 0.84) return "overcast";
-  return "sunset";
-}
-
 let lastLyric = "";
+let lastSeason = "";
 let lastWx = "";
 let lastTod = "";
 function updateUI() {
   fill.style.transform = `scaleX(${(S.t / DURATION).toFixed(4)})`;
+  if (seasons.target !== lastSeason) {
+    lastSeason = seasons.target;
+    seasonBtn.textContent = seasons.target;
+  }
   const wxText = weather.mode === "auto" ? `auto: ${weather.state.label}` : weather.mode;
   if (wxText !== lastWx) {
     lastWx = wxText;
@@ -626,6 +663,7 @@ function updateUI() {
     mix: S.mix, viewOK: viewIsClean(camera), burstT: stage?.common.uBurst.value.w,
     audioT: audio.currentTime, audioPaused: audio.paused, ui: ui.classList.contains("show"),
     dragging: S.dragging, touched: S.touched, frost: S.frost,
+    season: seasons.target,
     weather: { mode: weather.mode, ...weather.state },
     cam: [camera.position.x, camera.position.y, camera.position.z, camera.fov],
     lyricOpacity: +getComputedStyle(lyricEl).opacity, lyricText: lyricEl.textContent,
@@ -638,7 +676,8 @@ function updateUI() {
     S.cy = sh.y0 + (sh.y1 - sh.y0) * u;
     S.cs = sh.s0 + (sh.s1 - sh.s0) * u;
   },
-  setPhase: (p: number) => { S.dayShift = (p - START_PHASE) * CYCLE_SECONDS - S.fx; },
+  setPhase: (p: number) => { S.dayShiftTarget = S.dayShift = (p - START_PHASE) * CYCLE_SECONDS - S.fx; },
+  setSeason: (s: Season) => { seasons.setSeason(s); },
   setWeather: (m: WeatherMode) => { weather.setMode(m); },
   play: () => startAudio(),
   pause: () => stopAudio(),

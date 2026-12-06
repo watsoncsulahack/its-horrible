@@ -2,16 +2,17 @@ import * as THREE from "three";
 import {
   BENCH_CENTER, LAMPS, SEAT_DEPTH, SEAT_TOP, Z_SEAT_FRONT,
 } from "./geo";
-import { buildBenchGeometry, benchMaterial } from "./bench";
+import { buildBenchParts, createBenchMaterial } from "./bench";
 import { buildEnv3D, type Env3DHandle } from "./env3d";
+import { makeAsphaltNormal, makeBarkPBR, makeFoliageTex, makeIronPBR, makeWoodPBR } from "./pbr";
 import type { DayState } from "./day";
 import type { WeatherState } from "./weather";
+import type { SeasonState } from "./seasons";
 
 const NOISE = /* glsl */ `
 float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
 float nn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(hh(i),hh(i+vec2(1,0)),f.x),mix(hh(i+vec2(0,1)),hh(i+vec2(1,1)),f.x),f.y); }
-float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*nn(p); p=p*2.03+vec2(17.1,9.2); a*=0.5; } return s; }
 `;
 
 export type Env = { t: number; rain: number; frost: number; energy: number; dt: number };
@@ -25,8 +26,10 @@ export class Stage {
   overlay = new THREE.Scene();
   overlayCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   env3d!: Env3DHandle;
-  bench!: THREE.Mesh;
-  benchMirror!: THREE.Mesh;
+  benchGroup = new THREE.Group();
+  benchWood!: THREE.Mesh;
+  benchIron!: THREE.Mesh;
+  benchMirrorGroup = new THREE.Group();
   pickables: THREE.Object3D[] = [];
   ground: THREE.Mesh;
   spot1: THREE.SpotLight;
@@ -45,19 +48,18 @@ export class Stage {
     uFall: { value: 0 },
     uBench: { value: new THREE.Vector2(BENCH_CENTER.x, BENCH_CENTER.z) },
     uCamFocus: { value: new THREE.Vector3(0, 1.2, -6) },
-    // time of day
     uExp: { value: 1 }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uSat: { value: 1 },
-    uSkyTop: { value: new THREE.Vector3(0.04, 0.07, 0.16) },
-    uSkyHor: { value: new THREE.Vector3(0.32, 0.21, 0.24) },
-    uCloudCol: { value: new THREE.Vector3(0.18, 0.16, 0.26) },
-    uHaze: { value: 0.35 },
+    uSkyTop: { value: new THREE.Vector3(0.05, 0.08, 0.19) },
+    uSkyHor: { value: new THREE.Vector3(0.36, 0.22, 0.25) },
+    uCloudCol: { value: new THREE.Vector3(0.2, 0.18, 0.28) },
+    uHaze: { value: 0.45 },
     uLampOn: { value: 1 },
-    uFogCol: { value: new THREE.Vector3(0.17, 0.16, 0.24) },
+    uFogCol: { value: new THREE.Vector3(0.18, 0.17, 0.25) },
     uFogK: { value: 1 },
     uRainVis: { value: 1 },
-    uRainCol: { value: new THREE.Vector3(0.62, 0.68, 0.78) },
+    uRainCol: { value: new THREE.Vector3(0.64, 0.7, 0.86) },
     uRefl: { value: 1 },
-    uVig: { value: 0.58 },
+    uVig: { value: 0.54 },
     uDayness: { value: 0 },
     uNoise: { value: null as THREE.Texture | null },
   };
@@ -75,7 +77,7 @@ export class Stage {
   private splashes!: THREE.Mesh;
   private rainCount: number;
 
-  // Interactive burst particle system (water spray, lamp sparks, ice shards, canopy drops)
+  // Interactive burst particle pool
   private pMesh!: THREE.InstancedMesh;
   private pPos = new Float32Array(PARTICLE_POOL * 3);
   private pVel = new Float32Array(PARTICLE_POOL * 3);
@@ -88,29 +90,41 @@ export class Stage {
   private pTmpCol = new THREE.Color();
 
   constructor(
-    tex: { chair: THREE.Texture; env: THREE.Texture | null; noise: THREE.Texture },
+    tex: { env: THREE.Texture | null; noise: THREE.Texture },
     opts: { mobile: boolean },
   ) {
     const { scene } = this;
     this.common.uNoise.value = tex.noise;
-    this.rainCount = opts.mobile ? 3200 : 7200;
+    this.rainCount = opts.mobile ? 2800 : 5600;
 
-    // ---------- full 3D environment: sky, road, curbs, lamps, winter trees ----------
-    this.env3d = buildEnv3D(this.common);
+    // Generate procedural PBR texture suite once at boot
+    const woodPBR = makeWoodPBR(256);
+    const ironPBR = makeIronPBR(256);
+    const barkPBR = makeBarkPBR(256);
+    const foliageTex = makeFoliageTex(256);
+    const asphaltNormal = makeAsphaltNormal(256);
+
+    // ---------- 3D PBR environment ----------
+    this.env3d = buildEnv3D(this.common, {
+      iron: ironPBR,
+      bark: barkPBR,
+      foliage: foliageTex,
+      asphaltNormal,
+    });
     scene.add(this.env3d.group);
 
     // ---------- lights ----------
-    this.hemi = new THREE.HemisphereLight(0x88a0c4, 0x18181d, 0.65);
+    this.hemi = new THREE.HemisphereLight(0x88a0c4, 0x18181d, 0.72);
     scene.add(this.hemi);
 
-    this.dirLight = new THREE.DirectionalLight(0xaec4e8, 0.55);
+    this.dirLight = new THREE.DirectionalLight(0xaec4e8, 0.85);
     this.dirLight.position.set(12, 18, -10);
     scene.add(this.dirLight);
 
     const lamp1Head = LAMPS[0].head;
     const lamp2Head = LAMPS.find((l) => l.side === 1)!.head;
 
-    this.spot1 = new THREE.SpotLight(0xffc98a, 9, 65, 0.45, 0.78, 0);
+    this.spot1 = new THREE.SpotLight(0xffc98a, 10, 65, 0.45, 0.78, 0);
     this.spot1.position.copy(lamp1Head);
     this.spot1.target.position.copy(BENCH_CENTER);
     this.spot1.castShadow = true;
@@ -122,7 +136,7 @@ export class Stage {
     this.spot1.angle = Math.atan(3.2 / lamp1Head.distanceTo(BENCH_CENTER));
     scene.add(this.spot1, this.spot1.target);
 
-    this.spot2 = new THREE.SpotLight(0xffd7a8, 3.8, 75, 0.34, 0.9, 0);
+    this.spot2 = new THREE.SpotLight(0xffd7a8, 4.2, 75, 0.34, 0.9, 0);
     this.spot2.position.copy(lamp2Head);
     this.spot2.target.position.copy(BENCH_CENTER).add(new THREE.Vector3(0, 0, 0.4));
     this.spot2.angle = Math.atan(3.4 / lamp2Head.distanceTo(BENCH_CENTER));
@@ -131,27 +145,43 @@ export class Stage {
     this.flash = new THREE.PointLight(0xdfe9ff, 0, 8, 1.4);
     scene.add(this.flash);
 
-    // ---------- bench ----------
-    const geo = buildBenchGeometry();
-    const bm = benchMaterial(tex.chair, false, tex.noise);
-    this.bench = new THREE.Mesh(geo, bm.material);
-    this.bench.castShadow = true;
-    this.bench.receiveShadow = true;
-    this.bench.userData = { kind: "bench" };
-    scene.add(this.bench);
+    // ---------- true PBR 3D bench (wood slats + cast-iron frame) ----------
+    const { woodGeo, ironGeo } = buildBenchParts();
+    const wMat = createBenchMaterial(woodPBR, { isMetal: false, noise: tex.noise });
+    const iMat = createBenchMaterial(ironPBR, { isMetal: true, noise: tex.noise });
 
-    const mm = benchMaterial(tex.chair, true, tex.noise);
-    this.benchMirror = new THREE.Mesh(geo, mm.material);
-    this.benchMirror.scale.y = -1;
-    this.benchMirror.renderOrder = 2;
-    (mm.material as THREE.Material).depthTest = false;
-    scene.add(this.benchMirror);
-    this.benchU = [bm.uniforms, mm.uniforms];
+    this.benchWood = new THREE.Mesh(woodGeo, wMat.material);
+    this.benchWood.castShadow = true;
+    this.benchWood.receiveShadow = true;
+    this.benchWood.userData = { kind: "bench" };
 
-    // ground shadow catcher
+    this.benchIron = new THREE.Mesh(ironGeo, iMat.material);
+    this.benchIron.castShadow = true;
+    this.benchIron.receiveShadow = true;
+    this.benchIron.userData = { kind: "bench" };
+
+    this.benchGroup.add(this.benchWood, this.benchIron);
+    scene.add(this.benchGroup);
+
+    // Cropped subtle wet-puddle reflection directly under the bench legs
+    const wmMat = createBenchMaterial(woodPBR, { isMetal: false, mirror: true, noise: tex.noise });
+    const imMat = createBenchMaterial(ironPBR, { isMetal: true, mirror: true, noise: tex.noise });
+    (wmMat.material as THREE.Material).depthTest = false;
+    (imMat.material as THREE.Material).depthTest = false;
+    const mirrorW = new THREE.Mesh(woodGeo, wmMat.material);
+    const mirrorI = new THREE.Mesh(ironGeo, imMat.material);
+    mirrorW.renderOrder = 2;
+    mirrorI.renderOrder = 2;
+    this.benchMirrorGroup.add(mirrorW, mirrorI);
+    this.benchMirrorGroup.scale.y = -1;
+    scene.add(this.benchMirrorGroup);
+
+    this.benchU = [wMat.uniforms, iMat.uniforms, wmMat.uniforms, imMat.uniforms];
+
+    // Ground shadow catcher
     this.ground = new THREE.Mesh(
       new THREE.PlaneGeometry(16, 16).rotateX(-Math.PI / 2),
-      new THREE.ShadowMaterial({ opacity: 0.36, color: 0x05070a, depthWrite: false }),
+      new THREE.ShadowMaterial({ opacity: 0.38, color: 0x05070a, depthWrite: false }),
     );
     this.ground.position.set(BENCH_CENTER.x, 0.003, BENCH_CENTER.z + 2);
     this.ground.receiveShadow = true;
@@ -159,47 +189,44 @@ export class Stage {
     scene.add(this.ground);
     scene.add(this.buildContactShadow());
 
-    // All raycast-interactive objects
     this.pickables = [
-      this.bench,
+      this.benchWood,
+      this.benchIron,
       ...this.env3d.lampHitboxes,
       ...this.env3d.treeMeshes,
       this.env3d.road,
     ];
 
-    // ---------- volumetric lamp cones & glows ----------
+    // ---------- lamp cones & glows ----------
     LAMPS.forEach((lamp, idx) => {
       if (idx < 3 || (lamp.side === 1 && idx < 9)) {
-        const k = lamp.primary ? (idx === 0 ? 0.95 : 0.45) : 0.24;
+        const k = lamp.primary ? (idx === 0 ? 0.9 : 0.42) : 0.22;
         const { mesh, mat } = this.buildCone(lamp.head, k);
         scene.add(mesh);
         this.cones.push({ mat, lampIdx: idx, baseK: k });
       }
       if (idx < 4 || (lamp.side === 1 && idx < 10)) {
-        const k = lamp.primary ? (idx === 0 ? 1.0 : 0.72) : 0.45;
+        const k = lamp.primary ? (idx === 0 ? 0.95 : 0.68) : 0.42;
         const { mesh, mat } = this.buildGlow(lamp.head, k);
         scene.add(mesh);
         this.glows.push({ mat, lampIdx: idx, baseK: k });
       }
     });
 
-    // ---------- atmospheric fog cards ----------
-    for (const [z, d] of [[-2.6, 0.22], [-6.8, 0.55], [-16, 0.8]] as const) {
-      scene.add(this.buildFogCard(z, d));
-    }
-    this.coldCard = this.buildFogCard(-3.5, 0.0, 1);
+    // Only a single cold mist card during deep freeze (zero full-screen overdraw otherwise -> TBDR friendly!)
+    this.coldCard = this.buildColdCard();
     this.coldCard.visible = false;
     scene.add(this.coldCard);
 
-    // ---------- evenly applied rain + snow + splashes + interactive particles ----------
+    // ---------- physically integrated 3D precipitation + splashes + bursts ----------
     this.rain = this.buildRain(this.rainCount);
     scene.add(this.rain);
-    this.splashes = this.buildSplashes(opts.mobile ? 220 : 360);
+    this.splashes = this.buildSplashes(opts.mobile ? 220 : 340);
     scene.add(this.splashes);
     this.pMesh = this.buildParticlePool();
     scene.add(this.pMesh);
 
-    // ---------- screen overlay: crystalline edge frost, vignette, grain ----------
+    // ---------- lightweight screen overlay: edge frost + vignette + grain ----------
     this.overlayMat = new THREE.ShaderMaterial({
       uniforms: { ...this.common, uAspect: { value: 1 } },
       transparent: true,
@@ -208,15 +235,14 @@ export class Stage {
       vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: /* glsl */ `
         varying vec2 vUv;
-        uniform float uTime, uFrost, uAspect, uEnergy, uVig, uLightning;
+        uniform float uTime, uFrost, uAspect, uVig, uLightning;
         uniform sampler2D uNoise;
         ${NOISE}
         void main(){
           vec2 p = vUv * 2.0 - 1.0;
           float r = length(p);
-          float vig = smoothstep(0.55, 1.45, r);
+          float vig = smoothstep(0.58, 1.45, r);
 
-          // Screen-edge crystalline frost (creeps inward from corners & perimeter during freeze)
           vec3 frostCol = vec3(0.0);
           float frostA = 0.0;
           if (uFrost > 0.005) {
@@ -230,15 +256,15 @@ export class Stage {
             float fe = mask * (0.45 + 0.65 * crystal) * uFrost;
             float glint = pow(max(0.0, sin(n2.a * 40.0 + uTime * 1.5)), 16.0) * crystal * fe;
             frostCol = vec3(0.68, 0.82, 0.96) * (0.65 + 0.35 * crystal) + vec3(0.35, 0.5, 0.7) * glint;
-            frostA = clamp(fe * 0.65, 0.0, 0.78);
+            frostA = clamp(fe * 0.64, 0.0, 0.76);
           }
 
-          float grain = (hh(gl_FragCoord.xy + fract(uTime*7.3)*91.0) - 0.5) * 0.032;
-          float vigA = clamp(vig * uVig + abs(grain), 0.0, 0.86) * (1.0 - min(0.55, uLightning * 0.4));
-          vec3 vigCol = vec3(max(grain, 0.0) * 6.0);
+          float grain = (hh(gl_FragCoord.xy + fract(uTime*7.3)*91.0) - 0.5) * 0.028;
+          float vigA = clamp(vig * uVig + abs(grain), 0.0, 0.82) * (1.0 - min(0.55, uLightning * 0.4));
+          vec3 vigCol = vec3(max(grain, 0.0) * 5.0);
 
           vec3 outCol = mix(vigCol, frostCol, frostA / max(0.001, vigA + frostA));
-          float outA = clamp(vigA + frostA * (1.0 - vigA * 0.35), 0.0, 0.92);
+          float outA = clamp(vigA + frostA * (1.0 - vigA * 0.35), 0.0, 0.9);
           gl_FragColor = vec4(outCol, outA);
         }`,
     });
@@ -252,8 +278,8 @@ export class Stage {
     c.width = c.height = 128;
     const x = c.getContext("2d")!;
     const gr = x.createRadialGradient(64, 64, 4, 64, 64, 64);
-    gr.addColorStop(0, "rgba(0,0,0,0.78)");
-    gr.addColorStop(0.55, "rgba(0,0,0,0.32)");
+    gr.addColorStop(0, "rgba(0,0,0,0.8)");
+    gr.addColorStop(0.55, "rgba(0,0,0,0.34)");
     gr.addColorStop(1, "rgba(0,0,0,0)");
     x.fillStyle = gr;
     x.fillRect(0, 0, 128, 128);
@@ -270,7 +296,7 @@ export class Stage {
   private buildCone(lamp: THREE.Vector3, k: number) {
     const H = lamp.y;
     const R = H * 0.42;
-    const g = new THREE.CylinderGeometry(0.06, R, H, 36, 6, true);
+    const g = new THREE.CylinderGeometry(0.06, R, H, 32, 4, true);
     g.translate(0, -H / 2, 0);
     const mat = new THREE.ShaderMaterial({
       uniforms: { ...this.common, uK: { value: k }, uH: { value: H }, uBoost: { value: 1 } },
@@ -297,9 +323,9 @@ export class Stage {
           float thick = pow(facing, 2.2);
           float ang = atan(vL.z, vL.x);
           float shafts = 0.5 + 0.3*nn(vec2(ang*5.0, h*2.0 - uTime*0.35)) + 0.2*nn(vec2(ang*13.0, h*5.0 - uTime*0.6));
-          float rainy = 0.6 + 0.65*uRain;
-          float a = thick * shafts * pow(1.0-h, 1.3) * (0.10 + 0.05*uEnergy) * uK * rainy * (1.0 - 0.35*uFrost) * uLampOn * uBoost;
-          a += smoothstep(0.92, 1.0, h) * 0.02 * uK * uBoost;
+          float rainy = 0.55 + 0.7*uRain;
+          float a = thick * shafts * pow(1.0-h, 1.35) * (0.09 + 0.045*uEnergy) * uK * rainy * (1.0 - 0.3*uFrost) * uLampOn * uBoost;
+          a += smoothstep(0.92, 1.0, h) * 0.018 * uK * uBoost;
           vec3 col = mix(vec3(1.0, 0.78, 0.5), vec3(0.62, 0.82, 1.0), max(uFrost, (uBoost - 1.0) * 0.25));
           gl_FragColor = vec4(col * a, 1.0);
         }`,
@@ -324,56 +350,57 @@ export class Stage {
           float g = (exp(-r*r*14.0)*0.8 + exp(-r*4.0)*0.18) * (1.0 - smoothstep(0.7, 1.0, r));
           float flick = 0.92 + 0.08*sin(uTime*37.0)*sin(uTime*11.0);
           vec3 col = mix(vec3(1.0,0.8,0.55), vec3(0.65,0.85,1.0), max(uFrost, (uBoost - 1.0) * 0.3));
-          gl_FragColor = vec4(col*g*uK*(0.65+0.5*uEnergy)*flick*uLampOn*uBoost, 1.0); }`,
+          gl_FragColor = vec4(col*g*uK*(0.6+0.45*uEnergy)*flick*uLampOn*uBoost, 1.0); }`,
     });
     mat.depthTest = false;
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), mat);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 2.5), mat);
     mesh.position.copy(lamp);
     mesh.renderOrder = 6;
     return { mesh, mat };
   }
 
-  private buildFogCard(z: number, dens: number, cold = 0) {
-    const dist = -z + 1.2;
+  private buildColdCard() {
+    const dist = 4.7;
     const h = 2 * dist * Math.tan(THREE.MathUtils.degToRad(38));
     const w = h * 2.8;
     const m = new THREE.ShaderMaterial({
-      uniforms: { ...this.common, uDens: { value: dens }, uCold: { value: cold } },
+      uniforms: { ...this.common },
       transparent: true,
       depthWrite: false,
       vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vW=w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
       fragmentShader: `
-        varying vec3 vW; uniform float uTime, uDens, uRain, uFrost, uEnergy, uCold, uLampOn, uFogK, uWind, uLightning;
-        uniform vec3 uLamp1, uLamp2, uFogCol; uniform sampler2D uNoise;
-        ${NOISE}
+        varying vec3 vW; uniform float uTime, uFrost, uLampOn, uWind;
+        uniform vec3 uLamp1, uLamp2; uniform sampler2D uNoise;
         void main(){
-          vec2 p = vW.xy*vec2(0.22,0.5) + vec2(uTime*(0.04 + abs(uWind)*0.03)*sign(uWind+0.01) + vW.z*0.37, -uTime*0.012 - uCold*uTime*0.06);
-          float f = texture2D(uNoise, p*0.25).r*0.6 + texture2D(uNoise, p*0.41 + vec2(0.37, 0.11 + uTime*0.003)).g*0.4;
-          float low = 1.0 - smoothstep(0.0, 3.2, vW.y);
+          vec2 p = vW.xy*vec2(0.22,0.5) + vec2(uTime*(0.04 + abs(uWind)*0.03)*sign(uWind+0.01) + vW.z*0.37, -uTime*0.07);
+          float f = texture2D(uNoise, p*0.25).r*0.6 + texture2D(uNoise, p*0.41 + vec2(0.37, 0.11)).g*0.4;
+          float low = 1.0 - smoothstep(0.0, 2.2, vW.y);
           float breath = 0.5 + 0.5*sin(uTime*0.8 + vW.x*0.6 + f*4.0);
-          float d = f*f*uDens*uFogK*(0.35+0.65*low)*(0.55+0.6*uRain+0.4*uFrost);
-          d *= 1.0 + uFrost*(0.2 + 1.0*breath*(1.0 - smoothstep(0.1, 2.8, vW.y)));
-          d += uCold*uFrost*pow(f, 1.4)*(1.0 - smoothstep(0.0, 1.8, vW.y))*(1.0 + 0.65*breath);
+          float d = uFrost * pow(f, 1.35) * low * (0.65 + 0.45*breath);
           float l1 = exp(-length(vW - uLamp1)*0.22); float l2 = exp(-length(vW - uLamp2)*0.25);
-          vec3 lit = uFogCol + vec3(1.0,0.75,0.45)*(l1*1.6 + l2*0.9)*(0.8+0.4*uEnergy)*uLampOn + vec3(0.45,0.62,0.95)*uLightning*0.5;
-          lit = mix(lit, vec3(0.62,0.76,0.95), uFrost*0.65);
-          gl_FragColor = vec4(lit, clamp(d*0.48, 0.0, 0.42));
+          vec3 lit = vec3(0.62,0.76,0.95) + vec3(0.8,0.85,1.0)*(l1 + l2*0.6)*uLampOn*0.4;
+          gl_FragColor = vec4(lit, clamp(d*0.38, 0.0, 0.34));
         }`,
     });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
-    mesh.position.set(0, h * 0.25, z);
+    mesh.position.set(0, h * 0.25, -3.5);
     mesh.renderOrder = 4;
     return mesh;
   }
 
+  /**
+   * Physically integrated 3D precipitation (NormalBlending!):
+   * - Translucent rain streaks tinted by ambient sky + refracted warm lamp light only inside light cones
+   * - Morphs into soft drifting snow crystals in Winter
+   * - Includes tumbling seasonal autumn leaves when uLeafFall > 0
+   */
   private buildRain(n: number) {
     const base = new THREE.PlaneGeometry(1, 1);
     const g = new THREE.InstancedBufferGeometry();
     g.index = base.index;
     g.setAttribute("position", base.getAttribute("position"));
     g.setAttribute("uv", base.getAttribute("uv"));
-    // aRand = [xNorm, yNorm, zNorm, speed/size seed]
-    // aGate = independent density threshold so rain is 100% evenly distributed across X and Z!
+
     const r = new Float32Array(n * 4);
     const gate = new Float32Array(n);
     for (let i = 0; i < n; i++) {
@@ -387,7 +414,7 @@ export class Stage {
     g.setAttribute("aGate", new THREE.InstancedBufferAttribute(gate, 1));
     g.instanceCount = n;
 
-    const bb = new THREE.Box3().setFromObject(this.bench);
+    const bb = new THREE.Box3().setFromObject(this.benchGroup);
     const m = new THREE.ShaderMaterial({
       uniforms: {
         ...this.common,
@@ -396,73 +423,101 @@ export class Stage {
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       vertexShader: /* glsl */ `
         attribute vec4 aRand;
         attribute float aGate;
-        uniform float uTime, uRain, uFrost, uFall, uLampOn, uRainVis, uWind, uGust, uLightning;
+        uniform float uTime, uRain, uFrost, uFall, uLampOn, uRainVis, uWind, uGust, uLightning, uLeafFall, uDayness;
         uniform vec4 uBurst;
         uniform vec3 uLamp1, uLamp2, uRainCol, uCamFocus, uBenchMin, uBenchMax;
-        varying vec2 vUv; varying float vA; varying vec3 vCol;
+        varying vec2 vUv; varying float vA; varying vec3 vCol; varying float vKind;
         void main(){
           vUv = uv;
-          // Wrap rain evenly around the camera's forward look box so all screen edges get uniform coverage!
+          // ~10% of drops morph into tumbling autumn leaves when uLeafFall > 0.1
+          float isLeaf = step(0.90, aGate) * step(0.12, uLeafFall) * (1.0 - uFrost);
+          vKind = isLeaf > 0.5 ? 2.0 : uFrost;
+
           float boxW = 24.0;
           float boxD = 22.0;
-          float H = 8.0;
-          float sp0 = mix(7.5, 10.5, aRand.w);
-          float wx = mod(aRand.x * boxW + uTime * uWind * 1.4 - uCamFocus.x + boxW * 0.5, boxW) - boxW * 0.5 + uCamFocus.x;
+          float H = 8.2;
+          float sp0 = isLeaf > 0.5 ? mix(1.4, 2.3, aRand.w) : mix(8.2, 11.4, aRand.w);
+          float wx = mod(aRand.x * boxW + uTime * uWind * (isLeaf > 0.5 ? 2.1 : 1.5) - uCamFocus.x + boxW * 0.5, boxW) - boxW * 0.5 + uCamFocus.x;
           float wz = mod(aRand.z * boxD - uCamFocus.z + boxD * 0.5, boxD) - boxD * 0.5 + uCamFocus.z;
-          float y = mod(aRand.y * H - uFall * sp0, H);
+          float y = mod(aRand.y * H - (isLeaf > 0.5 ? uTime * sp0 : uFall * sp0), H);
           vec3 p = vec3(wx, y, wz);
 
-          // Wind slant & snowflake drift
-          vec3 vel = vec3(uWind * 1.65 - 0.35, -sp0, 0.25);
-          p.x += sin(uTime * 1.15 + aGate * 40.0 + y * 0.8) * 0.32 * uFrost;
-          p.z += cos(uTime * 0.95 + aRand.w * 30.0 + y * 0.6) * 0.2 * uFrost;
+          vec3 vel = vec3(uWind * 1.75 - 0.3, -sp0, 0.22);
+          float driftAmp = isLeaf > 0.5 ? 0.55 : 0.34 * uFrost;
+          p.x += sin(uTime * 1.2 + aGate * 42.0 + y * 0.9) * driftAmp;
+          p.z += cos(uTime * 0.95 + aRand.w * 31.0 + y * 0.7) * driftAmp * 0.65;
 
-          // Burst shockwave pushes nearby drops outward
           float age = uTime - uBurst.w;
           vec3 bd = p - uBurst.xyz;
           float bl = length(bd.xz);
           float imp = exp(-age * 3.5) * step(0.0, age) * (1.0 - smoothstep(0.0, 3.2, bl));
-          p.xz += normalize(bd.xz + 1e-4) * imp * 1.25;
+          p.xz += normalize(bd.xz + 1e-4) * imp * 1.2;
 
           vec3 dir = normalize(vel);
-          float len = mix(mix(0.2, 0.46, aRand.w), 0.015 + 0.014 * aRand.w, uFrost);
+          float camDist = length(cameraPosition - p);
+          // Physically scaled rain streaks (thinner near eye, longer when fast) vs snowflakes vs leaves
+          float len = isLeaf > 0.5 ? (0.075 + 0.045 * aRand.w) : mix(mix(0.24, 0.52, aRand.w), 0.02 + 0.018 * aRand.w, uFrost);
+          float wdt = isLeaf > 0.5 ? (0.048 + 0.03 * aRand.x) : mix(mix(0.0055, 0.0095, aGate), 0.016 + 0.018 * aGate, uFrost) * (1.0 + camDist * 0.045);
+
           vec3 vv = normalize(cameraPosition - p);
           vec3 side = normalize(cross(dir, vv));
-          float camDist = length(cameraPosition - p);
-          float wdt = mix(mix(0.0045, 0.0085, aGate), 0.012 + 0.016 * aGate, uFrost) * (1.0 + camDist * mix(0.045, 0.03, uFrost));
+          if (isLeaf > 0.5) {
+            float spin = uTime * (2.5 + aRand.w * 2.5) + aGate * 12.0;
+            vec3 upL = dir * cos(spin) + vv * sin(spin) * 0.6;
+            dir = normalize(upL);
+          }
           vec3 wp = p + dir * position.y * len + side * position.x * wdt * 2.0;
 
-          // Independent gate -> uniform density across the entire screen!
-          float on = step(aGate, clamp(uRain * 1.04 + 0.04, 0.0, 1.0));
+          float rainOn = step(aGate, clamp(uRain * 1.02 + 0.03, 0.0, 1.0));
+          float leafOn = isLeaf * step(0.05, uLeafFall);
+          float on = max(rainOn, leafOn);
           bool inBench = all(greaterThan(p, uBenchMin - vec3(0.0, 1.0, 0.0))) && all(lessThan(p, uBenchMax));
           on *= inBench ? 0.0 : 1.0;
 
-          // Lit by lamp cones + lightning
+          // Physical lighting on raindrops: subtle ambient outside light cones, warm specular refraction inside cones!
           vec3 lv = p - uLamp1; float along = -lv.y; float rad = length(lv.xz);
-          float cone1 = step(0.0, along) * (1.0 - smoothstep(along * 0.25, along * 0.6, rad));
-          vec3 lv2 = p - uLamp2; float cone2 = step(0.0, -lv2.y) * (1.0 - smoothstep(-lv2.y * 0.25, -lv2.y * 0.6, length(lv2.xz)));
-          vCol = uRainCol + vec3(1.0, 0.72, 0.42) * (cone1 * 1.4 + cone2 * 0.8) * uLampOn + vec3(0.55, 0.72, 1.0) * uLightning * 0.9;
-          vCol = mix(vCol, vec3(0.86, 0.93, 1.0), uFrost * 0.72);
+          float cone1 = step(0.0, along) * (1.0 - smoothstep(along * 0.22, along * 0.58, rad));
+          vec3 lv2 = p - uLamp2; float cone2 = step(0.0, -lv2.y) * (1.0 - smoothstep(-lv2.y * 0.22, -lv2.y * 0.58, length(lv2.xz)));
+          float lightBoost = (cone1 * 1.6 + cone2 * 0.95) * uLampOn + uLightning * 1.2;
 
-          float nearFade = smoothstep(0.9, 2.4, camDist);
-          float farFade = 1.0 - smoothstep(10.0, 21.0, camDist);
-          vA = on * uRainVis * mix(mix(0.11, 0.24, aRand.w), 0.55, uFrost) * nearFade * farFade * (1.0 + imp * 1.4) * smoothstep(0.0, 0.25, y);
+          if (isLeaf > 0.5) {
+            vCol = mix(vec3(0.55, 0.2, 0.06), vec3(0.76, 0.36, 0.1), aRand.w) * (0.45 + 0.65 * uDayness + lightBoost * 0.55);
+          } else {
+            vec3 baseRain = mix(uRainCol * (0.42 + 0.45 * uDayness), vec3(0.84, 0.9, 0.98), uFrost * 0.8);
+            vCol = baseRain + vec3(1.0, 0.78, 0.5) * lightBoost * (1.0 - uFrost * 0.6);
+          }
+
+          float nearFade = smoothstep(1.0, 2.5, camDist);
+          float farFade = 1.0 - smoothstep(11.0, 22.0, camDist);
+          float baseAlpha = isLeaf > 0.5 ? (0.85 * uLeafFall) : mix(mix(0.22, 0.42, aRand.w) * (0.65 + 0.55 * lightBoost), 0.72, uFrost);
+          vA = on * uRainVis * baseAlpha * nearFade * farFade * (1.0 + imp * 0.8) * smoothstep(0.0, 0.22, y);
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
-          if (vA < 0.002) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          if (vA < 0.005) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }`,
       fragmentShader: `
-        varying vec2 vUv; varying float vA; varying vec3 vCol; uniform float uFrost;
+        varying vec2 vUv; varying float vA; varying vec3 vCol; varying float vKind;
         void main(){
-          float x = abs(vUv.x * 2.0 - 1.0);
-          float rr = length(vUv * 2.0 - 1.0);
-          float streak = (1.0 - x * x) * smoothstep(0.0, 0.35, vUv.y);
-          float flake = 1.0 - smoothstep(0.15, 1.0, rr);
-          float a = mix(streak, flake, uFrost) * vA;
-          gl_FragColor = vec4(vCol * a, 1.0);
+          vec2 c = vUv * 2.0 - 1.0;
+          float rr = length(c);
+          float a = 0.0;
+          if (vKind > 1.5) {
+            // Leaf silhouette
+            float lx = abs(c.x * 1.35);
+            float ly = c.y;
+            float shape = 1.0 - smoothstep(0.45, 0.85, lx * lx + ly * ly * 0.7);
+            a = shape * vA;
+          } else {
+            // Smooth raindrop streak vs soft snow crystal
+            float streak = exp(-c.x * c.x * 3.2) * smoothstep(0.0, 0.32, vUv.y) * (1.0 - smoothstep(0.75, 1.0, vUv.y));
+            float flake = 1.0 - smoothstep(0.12, 0.95, rr);
+            a = mix(streak, flake, clamp(vKind, 0.0, 1.0)) * vA;
+          }
+          if (a < 0.005) discard;
+          gl_FragColor = vec4(vCol, clamp(a, 0.0, 0.92));
         }`,
     });
     const mesh = new THREE.Mesh(g, m);
@@ -490,20 +545,20 @@ export class Stage {
     g.setAttribute("aGate", new THREE.InstancedBufferAttribute(gate, 1));
     g.instanceCount = n;
 
-    const bb = new THREE.Box3().setFromObject(this.bench);
+    const bb = new THREE.Box3().setFromObject(this.benchGroup);
     const m = new THREE.ShaderMaterial({
       uniforms: {
         ...this.common,
-        uSeat: { value: new THREE.Vector4(bb.min.x + 0.05, bb.max.x - 0.05, Z_SEAT_FRONT - SEAT_DEPTH, Z_SEAT_FRONT) },
-        uSeatY: { value: SEAT_TOP + 0.003 },
+        uSeat: { value: new THREE.Vector4(bb.min.x + 0.06, bb.max.x - 0.06, Z_SEAT_FRONT - SEAT_DEPTH, Z_SEAT_FRONT) },
+        uSeatY: { value: SEAT_TOP + 0.004 },
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       vertexShader: /* glsl */ `
         attribute vec4 aRand;
         attribute float aGate;
-        uniform float uTime, uRain, uFrost, uSeatY, uRainVis, uLampOn;
+        uniform float uTime, uRain, uFrost, uSeatY, uRainVis, uLampOn, uDayness;
         uniform vec4 uSeat, uBurst;
         uniform vec3 uLamp1;
         varying vec2 vUv; varying float vPh; varying float vA; varying vec3 vCol;
@@ -516,7 +571,7 @@ export class Stage {
           vec3 c;
           float onSeat = step(aRand.w, 0.18);
           if (onSeat > 0.5) c = vec3(mix(uSeat.x, uSeat.y, j.x), uSeatY, mix(uSeat.z, uSeat.w, j.y));
-          else c = vec3((j.x - 0.5) * 15.2, 0.008, mix(-1.2, -24.0, j.y)); // full width of road!
+          else c = vec3((j.x - 0.5) * 15.2, 0.009, mix(-1.2, -24.0, j.y));
           float size = mix(0.06, 0.16, aRand.y) * (0.4 + ph);
           float age = uTime - uBurst.w;
           if (gl_InstanceID < 6 && age >= 0.0 && age < 1.0) {
@@ -525,11 +580,11 @@ export class Stage {
             size = 0.25 + float(gl_InstanceID) * 0.26 * ph + ph * 1.1;
           }
           vPh = ph;
-          float on = step(aGate, uRain * 1.08) * (1.0 - uFrost * 0.85) * uRainVis;
+          float on = step(aGate, uRain * 1.05) * (1.0 - uFrost * 0.85) * uRainVis;
           if (gl_InstanceID < 6 && age >= 0.0 && age < 1.0) on = 1.0;
           vA = on;
           float l = exp(-length(c - vec3(uLamp1.x, 0.0, uLamp1.z)) * 0.12);
-          vCol = vec3(0.7, 0.76, 0.86) + vec3(1.0, 0.75, 0.45) * l * 1.2 * uLampOn;
+          vCol = vec3(0.62, 0.7, 0.82) * (0.55 + 0.45 * uDayness) + vec3(1.0, 0.75, 0.45) * l * 0.9 * uLampOn;
           vec3 wp = c + vec3(position.x, 0.0, -position.y) * size;
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
           if (vA < 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -539,9 +594,10 @@ export class Stage {
         void main(){
           float r = length(vUv * 2.0 - 1.0);
           float ring = (1.0 - smoothstep(0.0, 0.16, abs(r - 0.82))) * (1.0 - vPh);
-          float core = (1.0 - smoothstep(0.0, 0.35, r)) * (1.0 - smoothstep(0.0, 0.25, vPh)) * 0.8;
-          float a = (ring * 0.5 + core) * vA;
-          gl_FragColor = vec4(vCol * a, 1.0);
+          float core = (1.0 - smoothstep(0.0, 0.35, r)) * (1.0 - smoothstep(0.0, 0.25, vPh)) * 0.75;
+          float a = (ring * 0.42 + core * 0.55) * vA;
+          if (a < 0.005) discard;
+          gl_FragColor = vec4(vCol, clamp(a, 0.0, 0.75));
         }`,
     });
     const mesh = new THREE.Mesh(g, m);
@@ -556,7 +612,7 @@ export class Stage {
       color: 0xffffff,
       transparent: true,
       opacity: 0.9,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -646,7 +702,7 @@ export class Stage {
     }
   }
 
-  update(env: Env, day: DayState, weather: WeatherState, camera: THREE.Camera, aspect: number) {
+  update(env: Env, day: DayState, weather: WeatherState, season: SeasonState, camera: THREE.Camera, aspect: number) {
     const c = this.common;
     c.uTime.value = env.t;
     c.uRain.value = env.rain;
@@ -654,11 +710,9 @@ export class Stage {
     c.uEnergy.value = env.energy;
     c.uCloudCover.value = weather.cloudCover;
 
-    // Anchor rain volume slightly ahead of the camera along its view direction
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
     (c.uCamFocus.value as THREE.Vector3).copy(camera.position).addScaledVector(fwd, 9.5);
 
-    // ---- time of day ----
     c.uExp.value = day.exp;
     c.uTint.value.copy(day.tint);
     c.uSat.value = day.sat;
@@ -675,50 +729,52 @@ export class Stage {
     c.uVig.value = day.vig;
     c.uDayness.value = day.dayness;
 
-    // Bench material & shudder animation
+    // Bench shudder animation
     const bAge = env.t - this.benchShakeAt;
     if (bAge >= 0 && bAge < 0.7) {
       const amp = Math.exp(-bAge * 6.5) * Math.sin(bAge * 54);
-      this.bench.position.set(amp * 0.018, Math.abs(amp) * 0.008, amp * 0.012);
-      this.bench.rotation.set(amp * 0.012, 0, amp * 0.015);
+      this.benchGroup.position.set(amp * 0.018, Math.abs(amp) * 0.008, amp * 0.012);
+      this.benchGroup.rotation.set(amp * 0.012, 0, amp * 0.015);
     } else {
-      this.bench.position.set(0, 0, 0);
-      this.bench.rotation.set(0, 0, 0);
+      this.benchGroup.position.set(0, 0, 0);
+      this.benchGroup.rotation.set(0, 0, 0);
     }
 
+    const wet = Math.min(1, (0.35 + env.rain * 0.65) * season.wetness * (1 - env.frost * 0.65));
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;
       u.uTime.value = env.t;
-      u.uWet.value = (1 - env.frost * 0.7) * day.refl;
-      u.uGain.value.copy(day.benchGain);
+      u.uWet.value = wet;
     }
 
-    this.coldCard.visible = env.frost > 0.03;
+    this.coldCard.visible = env.frost > 0.04;
     this.fall += env.dt * (1 - 0.88 * env.frost);
     c.uFall.value = this.fall;
     this.overlayMat.uniforms.uAspect.value = aspect;
 
-    // ---- dynamic 3D environment update ----
-    this.env3d.update(env.t, weather.wind, weather.gust, weather.lightning, weather.lightningDir, day.lamp);
+    this.env3d.update(
+      env.t,
+      weather.wind + season.windBias * 0.35,
+      weather.gust,
+      weather.lightning,
+      weather.lightningDir,
+      day.lamp,
+      season,
+      wet,
+    );
 
-    // Cones & glows respond to interactive per-lamp surges
-    for (const co of this.cones) {
-      co.mat.uniforms.uBoost.value = this.env3d.lamps[co.lampIdx]?.boost ?? 1;
-    }
-    for (const gl of this.glows) {
-      gl.mat.uniforms.uBoost.value = this.env3d.lamps[gl.lampIdx]?.boost ?? 1;
-    }
+    for (const co of this.cones) co.mat.uniforms.uBoost.value = this.env3d.lamps[co.lampIdx]?.boost ?? 1;
+    for (const gl of this.glows) gl.mat.uniforms.uBoost.value = this.env3d.lamps[gl.lampIdx]?.boost ?? 1;
 
-    // ---- dynamic lights ----
     const flick = 0.93 + 0.07 * Math.sin(env.t * 37) * Math.sin(env.t * 11);
     const boost1 = this.env3d.lamps[0]?.boost ?? 1;
     const boost2 = this.env3d.lamps.find((l) => l.index === 7)?.boost ?? 1;
-    this.spot1.intensity = (3.4 + 2.5 * env.energy) * flick * day.lamp * boost1;
-    this.spot2.intensity = (1.5 + 1.2 * env.energy) * day.lamp * boost2;
+    this.spot1.intensity = (3.8 + 2.5 * env.energy) * flick * day.lamp * boost1;
+    this.spot2.intensity = (1.6 + 1.2 * env.energy) * day.lamp * boost2;
     this.spot1.color.lerpColors(this.warm, this.cold, env.frost);
     this.spot2.color.lerpColors(this.warm, this.cold, env.frost);
 
-    this.hemi.intensity = day.hemiInt + env.frost * 0.28 + weather.lightning * 1.15;
+    this.hemi.intensity = day.hemiInt + env.frost * 0.28 + weather.lightning * 1.1;
     this.hemi.color.copy(day.hemiCol).lerp(this.hemiFrost, env.frost);
     this.hemi.groundColor.copy(day.hemiGround);
 
@@ -729,7 +785,7 @@ export class Stage {
       this.dirLight.intensity = day.sunInt + weather.lightning * 2.4;
     } else {
       this.dirLight.color.copy(day.sunCol);
-      this.dirLight.intensity = day.sunInt * (1 - env.frost * 0.2);
+      this.dirLight.intensity = day.sunInt * (1 - env.frost * 0.15);
     }
 
     (this.ground.material as THREE.ShadowMaterial).opacity = day.shadow * (0.3 + 0.7 * day.lamp);
@@ -746,28 +802,30 @@ export class Stage {
     this.coldCard.visible = false;
   }
 
-  /** Interactive object reactions on tap/touch! */
   interact(
     kind: "bench" | "lamp" | "tree" | "road" | "sky",
     point: THREE.Vector3,
     t: number,
     frost: number,
-    extra?: { lampIdx?: number },
+    extra?: { lampIdx?: number; season?: SeasonState["season"] },
   ) {
     this.common.uBurst.value.set(point.x, point.y, point.z, t);
     this.flash.position.copy(point).add(new THREE.Vector3(0, 0.5, 0.25));
 
     if (kind === "bench") {
       this.benchShakeAt = t;
-      this.flash.color.setHex(frost > 0.35 ? 0x9fd2ff : 0xffe4b8);
-      this.spawnParticles(point.clone().add(new THREE.Vector3(0, 0.1, 0)), 26, {
+      const s = extra?.season;
+      const c1 = s === "autumn" ? 0xd96e2b : s === "winter" ? 0xc4e8ff : s === "spring" ? 0x9ed8b4 : 0xaad4f5;
+      const c2 = s === "autumn" ? 0xf2a83b : s === "winter" ? 0xffffff : s === "spring" ? 0xf2c6d4 : 0xffe4b8;
+      this.flash.color.setHex(c1);
+      this.spawnParticles(point.clone().add(new THREE.Vector3(0, 0.12, 0)), 28, {
         speed: 1.9,
-        up: 2.3,
-        spread: 0.9,
-        life: 0.75,
-        size: 0.045,
-        color: frost > 0.35 ? 0xc2e6ff : 0x9ec4e8,
-        color2: frost > 0.35 ? 0xffffff : 0xffd79e,
+        up: 2.4,
+        spread: 0.95,
+        life: 0.9,
+        size: s === "autumn" ? 0.07 : 0.048,
+        color: c1,
+        color2: c2,
       });
     } else if (kind === "lamp") {
       const lamp = extra?.lampIdx !== undefined ? this.env3d.lamps[extra.lampIdx] : this.env3d.lamps[0];
@@ -787,16 +845,19 @@ export class Stage {
       }
     } else if (kind === "tree") {
       this.common.uTreeBurst.value.set(point.x, point.y, point.z, t);
-      this.flash.color.setHex(frost > 0.35 ? 0xb8dcff : 0x99b8dc);
-      const canopyOrigin = point.clone().setY(Math.max(2.2, point.y + 0.8));
-      this.spawnParticles(canopyOrigin, 32, {
-        speed: 1.4,
-        up: 0.4,
-        spread: 1.8,
-        life: 1.05,
-        size: frost > 0.35 ? 0.065 : 0.045,
-        color: frost > 0.35 ? 0xe0f2ff : 0x89b4e0,
-        color2: 0xffffff,
+      const s = extra?.season;
+      const c1 = s === "autumn" ? 0xd46224 : frost > 0.35 ? 0xd0ecff : 0x8db8e2;
+      const c2 = s === "autumn" ? 0xf0aa3e : 0xffffff;
+      this.flash.color.setHex(c1);
+      const canopyOrigin = point.clone().setY(Math.max(2.3, point.y + 0.8));
+      this.spawnParticles(canopyOrigin, 34, {
+        speed: 1.5,
+        up: 0.35,
+        spread: 1.85,
+        life: 1.15,
+        size: s === "autumn" ? 0.075 : frost > 0.35 ? 0.065 : 0.045,
+        color: c1,
+        color2: c2,
       });
     } else if (kind === "road") {
       this.flash.color.setHex(frost > 0.35 ? 0x9fd8ff : 0xb8d4f4);

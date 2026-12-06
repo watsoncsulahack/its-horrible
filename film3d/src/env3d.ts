@@ -1,11 +1,13 @@
-// Full 3D street environment:
-// - 3D sky dome with animated clouds, stars, time-of-day gradient, and lightning flashes
-// - 3D wet cracked asphalt road, lane lines, curbs, verges, puddle reflections, and ground freeze
-// - 3D gooseneck streetlamp rows with per-lamp interactive surge/flicker & hitboxes
-// - 3D multi-branch bare winter trees (instanced) with wind sway, tap shudder, and rime frost
+// Full 3D PBR street environment:
+// - 3D Sky Dome with volumetric clouds, stars, time-of-day gradients & lightning
+// - 3D Wet PBR Asphalt Road, lane lines, curbs, roadside bollards, puddle reflections & seasonal snow/leaves
+// - 3D Cast-Iron Gooseneck Streetlamps with PBR poles, bulbs, hitboxes & surge state
+// - 3D Organic Multi-Branch Trees (Bark PBR + normalMap + roughnessMap) + Seasonal Alpha-Tested Canopy Foliage
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { CURB_H, CURB_W, LAMPS, LANE_DASH_X, LANE_INNER_X, ROAD_HALF_W } from "./geo";
+import type { makeBarkPBR, makeFoliageTex, makeIronPBR } from "./pbr";
+import type { SeasonState } from "./seasons";
 
 const GLSL_NOISE = /* glsl */ `
 float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
@@ -40,24 +42,34 @@ export type Env3DHandle = {
   lampHitboxes: THREE.Mesh[];
   treeMeshes: THREE.InstancedMesh[];
   treeInfos: Map<THREE.InstancedMesh, TreeInstanceInfo[]>;
-  update: (t: number, wind: number, gust: number, lightning: number, lightningDir: THREE.Vector3, lampOn: number) => void;
+  update: (
+    t: number,
+    wind: number,
+    gust: number,
+    lightning: number,
+    lightningDir: THREE.Vector3,
+    lampOn: number,
+    season: SeasonState,
+    wetness: number,
+  ) => void;
 };
 
 function makeLampGeometry(side: -1 | 1): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const h = side === -1 ? 6.5 : 6.3;
 
-  // Base pedestal
-  const base = new THREE.CylinderGeometry(0.14, 0.2, 0.55, 10);
-  base.translate(0, 0.275, 0);
+  const base = new THREE.CylinderGeometry(0.15, 0.22, 0.58, 12);
+  base.translate(0, 0.29, 0);
   parts.push(base);
 
-  // Tapered main pole
-  const pole = new THREE.CylinderGeometry(0.055, 0.105, h - 0.55, 10);
-  pole.translate(0, 0.55 + (h - 0.55) / 2, 0);
+  const collar = new THREE.CylinderGeometry(0.11, 0.16, 0.16, 12);
+  collar.translate(0, 0.64, 0);
+  parts.push(collar);
+
+  const pole = new THREE.CylinderGeometry(0.052, 0.105, h - 0.64, 12);
+  pole.translate(0, 0.64 + (h - 0.64) / 2, 0);
   parts.push(pole);
 
-  // Gooseneck curved arm reaching inward toward the street (-side * x)
   const reach = 1.44;
   const dir = -side;
   const curve = new THREE.CatmullRomCurve3([
@@ -66,80 +78,149 @@ function makeLampGeometry(side: -1 | 1): THREE.BufferGeometry {
     new THREE.Vector3(dir * 0.88, h + 0.42, 0),
     new THREE.Vector3(dir * reach, h + 0.18, 0),
   ]);
-  const arm = new THREE.TubeGeometry(curve, 12, 0.036, 7, false);
+  const arm = new THREE.TubeGeometry(curve, 14, 0.036, 8, false);
   parts.push(arm);
 
-  // Luminaire hood
-  const hood = new THREE.CylinderGeometry(0.11, 0.18, 0.11, 10);
+  const hood = new THREE.CylinderGeometry(0.11, 0.2, 0.12, 12);
   hood.translate(dir * reach, h + 0.15, 0);
   parts.push(hood);
 
   return mergeGeometries(parts.map((p) => p.toNonIndexed()))!;
 }
 
-/** Build a procedural bare winter tree geometry with sway & frost attributes. */
-function makeTreePrototype(seed: number, branches: number): { geo: THREE.BufferGeometry; height: number } {
-  let s = seed * 997 + 13;
+/** Organic multi-branch tree geometry + crown leaf anchor cluster geometry. */
+function makeTreePrototype(seed: number, boughs: number): {
+  barkGeo: THREE.BufferGeometry;
+  leafGeo: THREE.BufferGeometry;
+  height: number;
+} {
+  let s = seed * 997 + 19;
   const rand = () => {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 4294967296;
   };
 
-  const parts: THREE.BufferGeometry[] = [];
+  const barkParts: THREE.BufferGeometry[] = [];
+  const leafCenters: { pos: THREE.Vector3; size: number; rot: THREE.Euler }[] = [];
   let maxH = 0;
 
-  const addSeg = (p0: THREE.Vector3, p1: THREE.Vector3, r0: number, r1: number, segs: number) => {
+  const addSeg = (p0: THREE.Vector3, p1: THREE.Vector3, r0: number, r1: number, segs: number, uvTiles: number) => {
     const dir = new THREE.Vector3().subVectors(p1, p0);
     const len = dir.length();
-    if (len < 0.05) return;
+    if (len < 0.04) return;
     const g = new THREE.CylinderGeometry(r1, r0, len, segs, 1);
+    // Tile bark UV cleanly along circumference & length
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(r0 * 10)), uv.getY(i) * Math.max(0.6, len * uvTiles));
+    }
     const mid = new THREE.Vector3().addVectors(p0, p1).multiplyScalar(0.5);
     const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-    const mat = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1));
-    g.applyMatrix4(mat);
+    g.applyMatrix4(new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1)));
     const ni = g.toNonIndexed();
     const pos = ni.getAttribute("position");
     const attr = new Float32Array(pos.count * 4);
     for (let i = 0; i < pos.count; i++) {
       const y = pos.getY(i);
       maxH = Math.max(maxH, y);
-      // [swayFactor, heightNormApprox, seed, unused]
-      attr[i * 4 + 0] = Math.max(0, y - 0.6) * 0.14;
+      attr[i * 4 + 0] = Math.max(0, y - 0.5) * 0.12;
       attr[i * 4 + 1] = y;
-      attr[i * 4 + 2] = seed * 0.37;
+      attr[i * 4 + 2] = seed * 0.41;
       attr[i * 4 + 3] = 1;
     }
     ni.setAttribute("aTree", new THREE.BufferAttribute(attr, 4));
-    parts.push(ni);
+    barkParts.push(ni);
   };
 
   const grow = (p: THREE.Vector3, dir: THREE.Vector3, len: number, r: number, depth: number) => {
-    const end = p.clone().addScaledVector(dir, len);
-    addSeg(p, end, r, r * 0.62, depth === 0 ? 7 : depth === 1 ? 5 : 4);
-    if (depth >= 2) return;
-    const count = depth === 0 ? branches : 2 + (rand() > 0.45 ? 1 : 0);
-    for (let i = 0; i < count; i++) {
-      const az = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.9;
-      const spread = depth === 0 ? 0.48 + rand() * 0.25 : 0.42 + rand() * 0.35;
-      const nx = dir.x + Math.cos(az) * spread;
-      const nz = dir.z + Math.sin(az) * spread;
-      const ny = Math.max(0.28, dir.y * (0.78 + rand() * 0.25));
-      const nd = new THREE.Vector3(nx, ny, nz).normalize();
-      const start = p.clone().lerp(end, depth === 0 ? 0.52 + 0.46 * (i / Math.max(1, count - 1)) : 0.72 + rand() * 0.28);
-      grow(start, nd, len * (0.62 + rand() * 0.14), r * 0.56, depth + 1);
+    // Curve each major branch slightly in 2 sub-segments for natural gnarl
+    const steps = depth <= 1 ? 2 : 1;
+    let cur = p.clone();
+    let curDir = dir.clone();
+    let curR = r;
+    const stepLen = len / steps;
+    for (let st = 0; st < steps; st++) {
+      const nextDir = curDir.clone().add(new THREE.Vector3((rand() - 0.5) * 0.16, rand() * 0.08, (rand() - 0.5) * 0.16)).normalize();
+      const next = cur.clone().addScaledVector(nextDir, stepLen);
+      const nextR = curR * (depth === 0 && st === 0 ? 0.68 : 0.72);
+      addSeg(cur, next, curR, nextR, depth === 0 ? 8 : depth === 1 ? 6 : 4, depth === 0 ? 1.1 : 1.6);
+
+      if (depth >= 2 || (depth === 1 && st === 1)) {
+        leafCenters.push({
+          pos: next.clone(),
+          size: depth === 1 ? 1.45 + rand() * 0.65 : 1.05 + rand() * 0.55,
+          rot: new THREE.Euler(rand() * 0.8 - 0.4, rand() * Math.PI * 2, rand() * 0.8 - 0.4),
+        });
+      }
+
+      if (depth < 3 && (st === steps - 1 || (depth === 0 && st === 0))) {
+        const count = depth === 0 ? (st === 0 ? 2 : boughs) : 2 + (rand() > 0.45 ? 1 : 0);
+        for (let i = 0; i < count; i++) {
+          const az = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.95 + depth * 0.7;
+          const spread = depth === 0 ? 0.5 + rand() * 0.25 : 0.46 + rand() * 0.35;
+          const nd = new THREE.Vector3(
+            nextDir.x + Math.cos(az) * spread,
+            Math.max(0.24, nextDir.y * (0.76 + rand() * 0.25)),
+            nextDir.z + Math.sin(az) * spread,
+          ).normalize();
+          grow(next, nd, len * (0.56 + rand() * 0.14), nextR * 0.72, depth + 1);
+        }
+      }
+      cur = next;
+      curDir = nextDir;
+      curR = nextR;
     }
   };
 
-  const trunkH = 3.2 + rand() * 1.1;
+  // Flared root buttress + organic trunk
+  const trunkH = 3.1 + rand() * 1.1;
   const lean = new THREE.Vector3((rand() - 0.5) * 0.08, 1, (rand() - 0.5) * 0.08).normalize();
-  grow(new THREE.Vector3(0, 0, 0), lean, trunkH, 0.22 + rand() * 0.06, 0);
+  addSeg(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.55, 0), 0.36, 0.24, 8, 1.0);
+  grow(new THREE.Vector3(0, 0.5, 0), lean, trunkH, 0.24, 0);
 
-  const merged = mergeGeometries(parts)!;
-  merged.computeVertexNormals();
-  return { geo: merged, height: maxH };
+  // Build crossed-quad foliage cards anchored around each outer twig center
+  const leafParts: THREE.BufferGeometry[] = [];
+  for (const lc of leafCenters) {
+    for (let card = 0; card < 2; card++) {
+      const q = new THREE.PlaneGeometry(lc.size, lc.size);
+      q.rotateY(lc.rot.y + card * (Math.PI * 0.5));
+      q.rotateX(lc.rot.x);
+      q.translate(lc.pos.x, lc.pos.y, lc.pos.z);
+      const ni = q.toNonIndexed();
+      const pos = ni.getAttribute("position");
+      const attr = new Float32Array(pos.count * 4);
+      const ctr = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        attr[i * 4 + 0] = Math.max(0, pos.getY(i) - 0.5) * 0.14;
+        attr[i * 4 + 1] = pos.getY(i);
+        attr[i * 4 + 2] = seed * 0.41;
+        attr[i * 4 + 3] = 1;
+        ctr[i * 3 + 0] = lc.pos.x;
+        ctr[i * 3 + 1] = lc.pos.y;
+        ctr[i * 3 + 2] = lc.pos.z;
+      }
+      ni.setAttribute("aTree", new THREE.BufferAttribute(attr, 4));
+      ni.setAttribute("aLeafCenter", new THREE.BufferAttribute(ctr, 3));
+      leafParts.push(ni);
+    }
+  }
+
+  const barkGeo = mergeGeometries(barkParts)!;
+  barkGeo.computeVertexNormals();
+  const leafGeo = mergeGeometries(leafParts)!;
+  leafGeo.computeVertexNormals();
+  return { barkGeo, leafGeo, height: maxH };
 }
 
-export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle {
+export function buildEnv3D(
+  common: Record<string, { value: any }>,
+  pbr: {
+    iron: ReturnType<typeof makeIronPBR>;
+    bark: ReturnType<typeof makeBarkPBR>;
+    foliage: ReturnType<typeof makeFoliageTex>;
+    asphaltNormal: THREE.DataTexture;
+  },
+): Env3DHandle {
   const group = new THREE.Group();
 
   const uWind = { value: -0.35 };
@@ -147,31 +228,32 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
   const uCloudCover = { value: 0.72 };
   const uLightning = { value: 0 };
   const uLightDir = { value: new THREE.Vector3(-0.3, 0.4, -0.85).normalize() };
-  const uSunDir = { value: new THREE.Vector3(0.2, 0.5, -0.8).normalize() };
-  const uSunCol = { value: new THREE.Vector3(0.7, 0.78, 0.95) };
-  const uSunInt = { value: 0.6 };
   const uTreeBurst = { value: new THREE.Vector4(0, 0, -50, -100) };
+  const uWet = { value: 0.9 };
+  const uLeafFall = { value: 0.0 };
+  const uFoliageScale = { value: 0.85 };
+  const uFoliageCol = { value: new THREE.Color(0xa85624) };
 
-  // Keep up to 10 nearest lamp reflections in vec4(x, y, z, boost)
   const lampReflArr = LAMPS.slice(0, 10).map((l) => new THREE.Vector4(l.head.x, l.head.y, l.head.z, 1));
   const uLampRefls = { value: lampReflArr };
 
-  // Expose extra uniforms on common so scene.ts can drive them
   Object.assign(common, {
     uWind,
     uGust,
     uCloudCover,
     uLightning,
     uLightDir,
-    uSunDir,
-    uSunCol,
-    uSunInt,
     uTreeBurst,
     uLampRefls,
+    uWet,
+    uLeafFall,
+    uFoliageScale,
+    uFoliageCol,
+    uAsphaltNormal: { value: pbr.asphaltNormal },
   });
 
   // =========================================================================
-  // 1. 3D SKY DOME (clouds, stars, dynamic day/night + lightning flashes)
+  // 1. 3D SKY DOME
   // =========================================================================
   const skyMat = new THREE.ShaderMaterial({
     uniforms: { ...common },
@@ -181,8 +263,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
       varying vec3 vDir;
       void main() {
         vDir = normalize(position);
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -195,10 +276,9 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
       void main() {
         vec3 d = normalize(vDir);
         float elev = clamp(d.y, 0.0, 1.0);
-        // Base atmospheric gradient
         vec3 sky = mix(uSkyHor, uSkyTop, pow(elev, 0.58));
 
-        // Subtle stars when cloud cover thins at night
+        // Stars when clouds break at night
         float starVis = (1.0 - smoothstep(0.25, 0.62, uCloudCover)) * (1.0 - uDayness) * smoothstep(0.06, 0.35, elev);
         if (starVis > 0.01) {
           vec2 suv = d.xz / (d.y + 0.35) * 32.0;
@@ -210,7 +290,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
           sky += vec3(0.75, 0.85, 1.0) * sdot * tw * starVis * 0.9;
         }
 
-        // Volumetric animated cloud plane projected onto upper hemisphere
+        // Animated volumetric clouds
         float proj = 1.0 / (max(elev, 0.045) + 0.14);
         vec2 cuv = d.xz * proj * 0.14 + vec2(uTime * (0.012 + abs(uWind) * 0.018) * sign(uWind + 0.01), uTime * 0.008);
         float n1 = texture2D(uNoise, cuv * 0.55).r;
@@ -219,27 +299,21 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
         float dens = clamp((n1 * 0.58 + n2 * 0.3 + n3 * 0.12 - (1.0 - uCloudCover) * 0.52) * 1.9, 0.0, 1.0);
         dens *= smoothstep(0.0, 0.16, elev + 0.02);
 
-        // Cloud shading: dark stormy bellies, rim glow near horizon & city bounce
         vec3 cloudBase = mix(uCloudCol * 0.72, uCloudCol * 1.38, n2);
-        // Warm street-glow bounce on lower clouds at night
         float cityBounce = exp(-elev * 7.0) * uLampOn * (1.0 - uFrost * 0.7);
-        cloudBase += vec3(0.24, 0.14, 0.07) * cityBounce * 0.65;
+        cloudBase += vec3(0.24, 0.14, 0.07) * cityBounce * 0.6;
 
-        // Lightning flash illuminating clouds internally from uLightDir
         float lDot = max(0.0, dot(d, normalize(uLightDir)));
         float lGlow = (pow(lDot, 4.0) * 1.35 + pow(lDot, 16.0) * 1.8 + 0.25) * uLightning;
         cloudBase += vec3(0.72, 0.84, 1.0) * lGlow * (0.65 + (1.0 - n2) * 0.9);
-        sky += vec3(0.45, 0.6, 0.95) * lGlow * 0.45 * (1.0 - dens * 0.6);
+        sky += vec3(0.45, 0.6, 0.95) * lGlow * 0.42 * (1.0 - dens * 0.6);
 
         vec3 col = mix(sky, cloudBase, dens * 0.86);
-
-        // Freeze shifts clouds toward crisp icy slate
         vec3 icySky = mix(vec3(0.18, 0.24, 0.34), vec3(0.07, 0.12, 0.22), pow(elev, 0.65));
-        col = mix(col, mix(icySky, col * vec3(0.76, 0.88, 1.12), 0.6), uFrost * 0.75);
+        col = mix(col, mix(icySky, col * vec3(0.76, 0.88, 1.12), 0.6), uFrost * 0.72);
 
-        // Horizon fog blend
-        float hor = exp(-abs(d.y) * 13.0);
-        col = mix(col, mix(uFogCol, uSkyHor, 0.55) + vec3(0.4, 0.55, 0.85) * uLightning * 0.35, hor * 0.82);
+        float hor = exp(-abs(d.y) * 12.0);
+        col = mix(col, mix(uFogCol, uSkyHor, 0.55) + vec3(0.4, 0.55, 0.85) * uLightning * 0.32, hor * 0.85);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -250,7 +324,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
   group.add(sky);
 
   // =========================================================================
-  // 2. 3D WET ASPHALT ROAD, LANE LINES, CURBS, PUDDLE REFLECTIONS & ICE
+  // 2. 3D PBR WET ASPHALT ROAD, CURBS, FALLEN LEAVES, PUDDLES & ICE
   // =========================================================================
   const roadMat = new THREE.ShaderMaterial({
     uniforms: { ...common },
@@ -264,11 +338,11 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vW;
-      uniform float uTime, uRain, uFrost, uWind, uLampOn, uLightning, uRefl, uExp, uDayness, uEnergy;
+      uniform float uTime, uRain, uFrost, uWind, uLampOn, uLightning, uRefl, uExp, uDayness, uEnergy, uWet, uLeafFall;
       uniform vec3 uSkyTop, uSkyHor, uFogCol, uTint, uLightDir;
       uniform vec4 uBurst;
       uniform vec4 uLampRefls[10];
-      uniform sampler2D uNoise;
+      uniform sampler2D uNoise, uAsphaltNormal;
       ${GLSL_NOISE}
 
       void main() {
@@ -280,18 +354,16 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
                        (1.0 - smoothstep(${(ROAD_HALF_W + 2.6).toFixed(1)}, ${(ROAD_HALF_W + 3.0).toFixed(1)}, abs(p.x)));
         float onVerge = smoothstep(${(ROAD_HALF_W + 2.5).toFixed(1)}, ${(ROAD_HALF_W + 3.3).toFixed(1)}, abs(p.x));
 
-        // Multi-scale noise & cracks
         vec4 nA = texture2D(uNoise, p * 0.085 + 0.31);
         vec4 nB = texture2D(uNoise, p * 0.36 + 0.72);
         vec4 nC = texture2D(uNoise, p * 1.45 + 0.14);
-        float crack = (1.0 - smoothstep(0.0, 0.095, nB.b)) * 0.72 + (1.0 - smoothstep(0.0, 0.13, nC.b)) * 0.35;
+        vec3 microN = texture2D(uAsphaltNormal, p * 0.55).xyz * 2.0 - 1.0;
+
+        float crack = (1.0 - smoothstep(0.0, 0.09, nB.b)) * 0.72 + (1.0 - smoothstep(0.0, 0.125, nC.b)) * 0.35;
         float grain = nC.r * 0.55 + nB.g * 0.45;
 
-        // Base asphalt / sidewalk / winter verge albedo
-        vec3 asphalt = vec3(0.045, 0.05, 0.058) * (0.75 + 0.55 * grain);
-        asphalt *= 1.0 - crack * 0.65;
+        vec3 asphalt = vec3(0.055, 0.06, 0.068) * (0.76 + 0.52 * grain) * (1.0 - crack * 0.65);
 
-        // White lane lines (x = +-1.9 solid, x = +4.2 dashed)
         float lineL = 1.0 - smoothstep(0.045, 0.085, abs(p.x + ${LANE_INNER_X.toFixed(2)}));
         float lineR = 1.0 - smoothstep(0.045, 0.085, abs(p.x - ${LANE_INNER_X.toFixed(2)}));
         float dashMask = step(0.42, fract(p.y * 0.16));
@@ -300,17 +372,27 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
         float lanePaint = clamp(lineL + lineR + lineD, 0.0, 1.0) * paintWear * onRoad;
         asphalt = mix(asphalt, vec3(0.46, 0.48, 0.52), lanePaint * 0.82);
 
-        vec3 sidewalk = vec3(0.085, 0.09, 0.098) * (0.8 + 0.4 * nB.r) * (1.0 - crack * 0.45);
-        vec3 verge = mix(vec3(0.042, 0.04, 0.032), vec3(0.075, 0.068, 0.048), nA.g);
+        vec3 sidewalk = vec3(0.095, 0.1, 0.108) * (0.8 + 0.4 * nB.r) * (1.0 - crack * 0.45);
+        vec3 verge = mix(vec3(0.045, 0.045, 0.036), vec3(0.075, 0.075, 0.048), nA.g);
         vec3 baseCol = asphalt * onRoad + sidewalk * onWalk + verge * onVerge;
 
-        // Wetness & puddle mask
+        // Wetness & puddles
         float puddleRaw = nA.r * 0.65 + nB.g * 0.35;
-        float puddleThresh = mix(0.64, 0.36, clamp(uRain, 0.0, 1.0));
+        float puddleThresh = mix(0.66, 0.36, clamp(uRain * 0.85 + uWet * 0.15, 0.0, 1.0));
         float puddle = smoothstep(puddleThresh - 0.06, puddleThresh + 0.09, puddleRaw) * onRoad;
-        float wetFilm = clamp(0.28 + uRain * 0.72, 0.0, 1.0);
+        float wetFilm = clamp(0.2 + uRain * 0.55 + uWet * 0.25, 0.0, 1.0);
 
-        // Raindrop concentric ripples + tap burst ripples
+        // Seasonal fallen autumn leaves on shoulders & puddles
+        if (uLeafFall > 0.05) {
+          vec2 lc = floor(p * 3.8);
+          float lh = hh(lc);
+          vec2 lp = fract(p * 3.8) - vec2(hh(lc + 1.3), hh(lc + 4.9)) * 0.6 - 0.2;
+          float ldot = (1.0 - smoothstep(0.08, 0.22, length(lp))) * step(0.84 - onWalk * 0.18 - onVerge * 0.22, lh);
+          vec3 leafCol = mix(vec3(0.32, 0.12, 0.04), vec3(0.48, 0.24, 0.06), hh(lc + 9.1));
+          baseCol = mix(baseCol, leafCol, ldot * uLeafFall * 0.78);
+        }
+
+        // Raindrop concentric ripples + tap ripples
         vec2 rCell = floor(p * 1.9);
         vec2 rFrac = fract(p * 1.9) - 0.5;
         float rHash = hh(rCell);
@@ -326,34 +408,35 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
           burstRip = sin((bDist - bRad) * 18.0) * exp(-abs(bDist - bRad) * 2.6) * exp(-burstAge * 1.4) * (1.0 - smoothstep(0.2, 4.5, bDist));
         }
 
-        // Surface normal (perturbed by grain, cracks, ripples)
-        vec3 N = normalize(vec3(
-          (nC.r - 0.5) * 0.14 * (1.0 - puddle * 0.92) + (dropRip * 0.08 + burstRip * 0.18) * normalize(p - uBurst.xz + 1e-4).x,
+        // PBR micro-normal blended with smooth puddle water normal
+        vec3 dryN = normalize(vec3(microN.x * 0.45, 1.0, microN.y * 0.45));
+        vec3 wetN = normalize(vec3(
+          (dropRip * 0.08 + burstRip * 0.18) * normalize(p - uBurst.xz + 1e-4).x,
           1.0,
-          (nC.g - 0.5) * 0.14 * (1.0 - puddle * 0.92) + (dropRip * 0.08 + burstRip * 0.18) * normalize(p - uBurst.xz + 1e-4).y
+          (dropRip * 0.08 + burstRip * 0.18) * normalize(p - uBurst.xz + 1e-4).y
         ));
+        vec3 N = normalize(mix(dryN, wetN, clamp(puddle + wetFilm * 0.35, 0.0, 1.0)));
 
-        // Ambient & sky illumination
-        float dayBoost = 0.35 + 1.15 * uDayness;
-        vec3 col = baseCol * (0.65 + 0.55 * dayBoost) * uExp * uTint;
+        float dayBoost = 0.36 + 1.15 * uDayness;
+        // Energy-conserving PBR damp darkening on rough asphalt
+        vec3 albedo = baseCol * mix(1.0, 0.72, wetFilm * (1.0 - puddle * 0.3));
+        vec3 col = albedo * (0.65 + 0.55 * dayBoost) * uExp * uTint;
 
-        // Grazing Fresnel sky reflection across wet road & puddles
-        float fresnel = pow(1.0 - max(0.0, dot(N, V)), 4.0);
-        float specMask = mix(0.22 * wetFilm, 0.95, puddle) * uRefl * (1.0 - uFrost * 0.45);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - max(0.0, dot(N, V)), 4.5);
+        float specMask = mix(0.24 * wetFilm, 0.96, puddle) * uRefl * (1.0 - uFrost * 0.45);
         vec3 reflSky = mix(uSkyHor, uSkyTop, 0.22) * (0.55 + 0.45 * uDayness) + vec3(0.55, 0.72, 1.0) * uLightning * 0.9;
         col += reflSky * fresnel * specMask * 0.85;
 
-        // Wet streetlamp reflection columns on the asphalt
+        // Perspective-aligned wet streetlamp reflections
         vec3 lampStreaks = vec3(0.0);
-        float roadRipple = (nB.r - 0.5) * 0.28 + dropRip * 0.45 + burstRip * 0.85;
+        float roadRipple = microN.x * 0.18 * (1.0 - puddle * 0.85) + (nB.r - 0.5) * 0.22 + dropRip * 0.45 + burstRip * 0.85;
         for (int i = 0; i < 10; i++) {
           vec4 lp = uLampRefls[i];
           vec2 toL = lp.xz - p;
           float dz = abs(p.y - lp.z);
-          // Perspective alignment with camera parallax
           float xAlign = cameraPosition.x + (lp.x - cameraPosition.x) * (cameraPosition.z - p.y) / max(0.5, cameraPosition.z - lp.z);
           float dx = abs(p.x - xAlign + roadRipple * 0.35);
-          float width = 0.22 + 0.015 * dz + (1.0 - puddle) * 0.28;
+          float width = 0.2 + 0.015 * dz + (1.0 - puddle) * 0.28;
           float colMask = exp(-dx * dx / (width * width));
           float zFade = exp(-max(0.0, p.y - lp.z) * 0.05) * smoothstep(lp.z - 6.0, lp.z + 2.5, p.y);
           float pool = exp(-length(toL) * 0.085) * 0.45;
@@ -363,20 +446,18 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
         }
         col += lampStreaks * (0.85 + 0.35 * uRefl);
 
-        // Lightning illumination across wet asphalt & puddles
         if (uLightning > 0.005) {
-          float lFlash = uLightning * (0.22 + 0.55 * puddle + 0.35 * fresnel);
+          float lFlash = uLightning * (0.2 + 0.55 * puddle + 0.35 * fresnel);
           col += vec3(0.58, 0.74, 1.0) * lFlash * (0.5 + 0.5 * onRoad);
         }
 
-        // Dramatic Ground Freeze: cracked mirror ice in puddles, frost rime in cracks & verges
+        // Dramatic Winter Freeze: crystalline ice sheets + snow rime
         if (uFrost > 0.005) {
           float g = uFrost;
           float edgeIce = smoothstep(puddleThresh - 0.1, puddleThresh + 0.2, puddleRaw);
           float iceMask = clamp(edgeIce * g * 1.4 + g * 0.35 * (1.0 - onRoad) + crack * g * 0.85, 0.0, 1.0);
           float iceVor = 1.0 - smoothstep(0.0, 0.16, texture2D(uNoise, p * 0.85 + 0.19).b);
           float iceFine = 1.0 - smoothstep(0.0, 0.22, texture2D(uNoise, p * 2.4 + 0.61).b);
-          // Interactive ice fracture web from tap
           float tapIce = 0.0;
           if (burstAge >= 0.0 && burstAge < 4.5 && bDist < 4.2) {
             float ang = atan(p.y - uBurst.z, p.x - uBurst.x);
@@ -385,22 +466,20 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
             tapIce = (rays * (1.0 - smoothstep(0.1, 3.4, bDist)) + ringI * 0.8) * exp(-burstAge * 0.35);
           }
           vec3 iceCol = mix(vec3(0.32, 0.44, 0.58), vec3(0.72, 0.84, 0.96), clamp(iceVor * 0.65 + iceFine * 0.35 + tapIce, 0.0, 1.0));
-          // Snow/rime crust on verges and road edges
           float snow = clamp((onVerge * 0.9 + onWalk * 0.7 + (1.0 - onRoad) * 0.3 + crack * 0.6) * g * (0.55 + 0.6 * nA.g), 0.0, 1.0);
           col = mix(col, iceCol * (0.45 + 0.55 * dayBoost), iceMask * 0.72);
-          col = mix(col, vec3(0.68, 0.77, 0.88) * (0.4 + 0.6 * dayBoost), snow * 0.62);
+          col = mix(col, vec3(0.68, 0.77, 0.88) * (0.4 + 0.6 * dayBoost), snow * 0.64);
           col += vec3(0.55, 0.76, 1.0) * (iceVor * 0.22 * puddle + tapIce * 0.42) * g;
-          // Sparkling ice glints
           vec2 cc = p * 38.0;
           vec2 cell = floor(cc);
           float gh = hh(cell);
           float tw = pow(max(0.0, sin(gh * 70.0 + dot(V, vec3(29.0, 19.0, 23.0)) + uTime * 1.5)), 28.0) * step(0.62, gh);
-          col += vec3(0.7, 0.86, 1.0) * tw * iceMask * 1.4;
+          col += vec3(0.7, 0.86, 1.0) * tw * iceMask * 1.3;
         }
 
-        // Distance fog into horizon
-        float fogAmt = 1.0 - exp(-max(0.0, dist - 6.0) * 0.0115 * (0.65 + 0.5 * uRain));
-        vec3 fogCol = mix(uFogCol, uSkyHor, 0.45) + vec3(0.4, 0.55, 0.85) * uLightning * 0.3;
+        // Analytical distance + height fog (zero extra alpha overdraw passes for mobile TBDR!)
+        float fogAmt = 1.0 - exp(-max(0.0, dist - 6.0) * 0.011 * (0.62 + 0.5 * uRain));
+        vec3 fogCol = mix(uFogCol, uSkyHor, 0.45) + vec3(0.4, 0.55, 0.85) * uLightning * 0.28;
         col = mix(col, fogCol, clamp(fogAmt, 0.0, 0.98));
 
         gl_FragColor = vec4(col, 1.0);
@@ -416,7 +495,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
   road.userData = { kind: "road" };
   group.add(road);
 
-  // Raised 3D Curbs flanking both sides of the road
+  // Raised 3D Curbs + Roadside Iron Bollards for strong depth parallax
   const curbParts: THREE.BufferGeometry[] = [];
   for (const s of [-1, 1]) {
     const cg = new THREE.BoxGeometry(CURB_W, CURB_H, 270);
@@ -424,20 +503,28 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
     curbParts.push(cg);
   }
   const curbGeo = mergeGeometries(curbParts)!;
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0x353940, roughness: 0.85, metalness: 0.05 });
+  const curbMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4048,
+    normalMap: pbr.asphaltNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughness: 0.72,
+    metalness: 0.04,
+  });
   curbMat.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { uFrost: common.uFrost, uFogCol: common.uFogCol });
+    Object.assign(sh.uniforms, { uFrost: common.uFrost, uFogCol: common.uFogCol, uWet: uWet });
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vCW; varying vec3 vCN;")
       .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvCW = (modelMatrix * vec4(transformed, 1.0)).xyz; vCN = normalize(mat3(modelMatrix) * normal);");
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float uFrost; uniform vec3 uFogCol; varying vec3 vCW; varying vec3 vCN;")
+      .replace("#include <common>", "#include <common>\nuniform float uFrost, uWet; uniform vec3 uFogCol; varying vec3 vCW; varying vec3 vCN;")
       .replace("#include <color_fragment>", `#include <color_fragment>
+        diffuseColor.rgb *= mix(1.0, 0.75, uWet);
         float topIce = smoothstep(0.3, 0.9, vCN.y) * uFrost;
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75, 0.84, 0.95), topIce * 0.72);`)
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.25, uWet * 0.65);`)
       .replace("#include <dithering_fragment>", `#include <dithering_fragment>
         float cd = length(cameraPosition - vCW);
-        float cf = clamp(1.0 - exp(-max(0.0, cd - 8.0) * 0.0115), 0.0, 0.96);
+        float cf = clamp(1.0 - exp(-max(0.0, cd - 8.0) * 0.011), 0.0, 0.96);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogCol, cf);`);
   };
   const curbs = new THREE.Mesh(curbGeo, curbMat);
@@ -445,28 +532,54 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
   group.add(curbs);
 
   // =========================================================================
-  // 3. 3D GOOSENECK STREETLAMPS (with interactive hitboxes + surge state)
+  // 3. 3D CAST-IRON PBR STREETLAMPS + ROADSIDE BOLLARDS
   // =========================================================================
   const poleMat = new THREE.MeshStandardMaterial({
-    color: 0x22262d,
-    roughness: 0.42,
-    metalness: 0.65,
+    map: pbr.iron.map,
+    normalMap: pbr.iron.normalMap,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    roughnessMap: pbr.iron.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.82,
+    envMapIntensity: 1.1,
   });
   poleMat.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { uFrost: common.uFrost });
+    Object.assign(sh.uniforms, { uFrost: common.uFrost, uWet: uWet, uFogCol: common.uFogCol });
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vPN;")
-      .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvPN = normalize(mat3(modelMatrix) * normal);");
+      .replace("#include <common>", "#include <common>\nvarying vec3 vPN; varying vec3 vPW;")
+      .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvPW = (modelMatrix * vec4(transformed, 1.0)).xyz; vPN = normalize(mat3(modelMatrix) * normal);");
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float uFrost; varying vec3 vPN;")
+      .replace("#include <common>", "#include <common>\nuniform float uFrost, uWet; uniform vec3 uFogCol; varying vec3 vPN; varying vec3 vPW;")
       .replace("#include <color_fragment>", `#include <color_fragment>
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.68, 0.8, 0.95), uFrost * (0.35 + 0.4 * max(0.0, vPN.y)));`);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.68, 0.8, 0.95), uFrost * (0.32 + 0.4 * max(0.0, vPN.y)));`)
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.16, uWet * 0.7);`)
+      .replace("#include <dithering_fragment>", `#include <dithering_fragment>
+        float pd = length(cameraPosition - vPW);
+        float pf = clamp(1.0 - exp(-max(0.0, pd - 12.0) * 0.011), 0.0, 0.95);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogCol, pf);`);
   };
+
+  // Roadside cast-iron bollards along the sidewalks (adds clear foreground/midground parallax)
+  const bollardGeo = new THREE.CylinderGeometry(0.075, 0.095, 0.82, 10);
+  bollardGeo.translate(0, 0.41, 0);
+  const bollardZ = [-9.5, -18.5, -31, -44, -58, -74, -92];
+  const bollards = new THREE.InstancedMesh(bollardGeo, poleMat, bollardZ.length * 2);
+  const bDummy = new THREE.Object3D();
+  let bi = 0;
+  for (const bz of bollardZ) {
+    for (const s of [-1, 1]) {
+      bDummy.position.set(s * (ROAD_HALF_W + 0.65), 0, bz);
+      bDummy.updateMatrix();
+      bollards.setMatrixAt(bi++, bDummy.matrix);
+    }
+  }
+  bollards.instanceMatrix.needsUpdate = true;
+  group.add(bollards);
 
   const poleGeoL = makeLampGeometry(-1);
   const poleGeoR = makeLampGeometry(1);
   const bulbGeo = new THREE.SphereGeometry(0.14, 10, 8);
-  const hitGeo = new THREE.CylinderGeometry(0.85, 0.85, 7.6, 8);
+  const hitGeo = new THREE.CylinderGeometry(0.9, 0.9, 7.6, 8);
   hitGeo.translate(0, 3.8, 0);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
@@ -501,7 +614,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
   });
 
   // =========================================================================
-  // 4. 3D BARE WINTER TREES + SHRUBS + HORIZON TREELINE (InstancedMesh)
+  // 4. 3D ORGANIC TREES (PBR Bark + Seasonal Foliage Canopies)
   // =========================================================================
   const prototypes = [
     makeTreePrototype(1, 4),
@@ -509,25 +622,21 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
     makeTreePrototype(3, 4),
   ];
 
-  const treeMat = new THREE.MeshStandardMaterial({
-    color: 0x16181c,
-    roughness: 0.9,
-    metalness: 0.02,
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: pbr.bark.map,
+    normalMap: pbr.bark.normalMap,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: pbr.bark.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.65,
   });
-  treeMat.onBeforeCompile = (sh) => {
+  barkMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, {
-      uTime: common.uTime,
-      uWind: uWind,
-      uGust: uGust,
-      uFrost: common.uFrost,
-      uLightning: uLightning,
-      uLightDir: uLightDir,
-      uFogCol: common.uFogCol,
-      uLamp1: common.uLamp1,
-      uLamp2: common.uLamp2,
-      uLampOn: common.uLampOn,
-      uTreeBurst: uTreeBurst,
-      uNoise: common.uNoise,
+      uTime: common.uTime, uWind, uGust, uFrost: common.uFrost, uWet,
+      uLightning, uLightDir, uFogCol: common.uFogCol,
+      uLamp1: common.uLamp1, uLamp2: common.uLamp2, uLampOn: common.uLampOn,
+      uTreeBurst,
     });
     sh.vertexShader = sh.vertexShader
       .replace(
@@ -536,7 +645,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
         attribute vec4 aTree;
         uniform float uTime, uWind, uGust;
         uniform vec4 uTreeBurst;
-        varying vec3 vTW; varying vec3 vTN; varying float vTH;`,
+        varying vec3 vTW; varying vec3 vTN;`,
       )
       .replace(
         "#include <begin_vertex>",
@@ -547,13 +656,11 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
         #endif
         float sway = aTree.x;
         float ph = uTime * (1.4 + uGust * 1.6) + instBase.x * 0.4 + instBase.z * 0.27 + aTree.z;
-        float bend = (uWind * 0.18 + (sin(ph) * 0.09 + sin(ph * 2.3) * 0.04) * (0.4 + uGust * 1.1)) * sway;
-        // Interactive tap shudder on tapped tree
+        float bend = (uWind * 0.16 + (sin(ph) * 0.08 + sin(ph * 2.3) * 0.04) * (0.4 + uGust * 1.1)) * sway;
         float tAge = uTime - uTreeBurst.w;
         float tDist = length(instBase.xz - uTreeBurst.xz);
         if (tAge >= 0.0 && tAge < 2.0 && tDist < 4.5) {
-          float shAmp = exp(-tAge * 2.6) * (1.0 - smoothstep(0.5, 4.5, tDist)) * sin(tAge * 26.0) * 0.24 * sway;
-          bend += shAmp;
+          bend += exp(-tAge * 2.6) * (1.0 - smoothstep(0.5, 4.5, tDist)) * sin(tAge * 26.0) * 0.22 * sway;
         }
         transformed.x += bend;
         transformed.z += bend * 0.35;`,
@@ -571,40 +678,38 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
         #ifdef USE_INSTANCING
           tn = mat3(instanceMatrix) * tn;
         #endif
-        vTN = normalize(mat3(modelMatrix) * tn);
-        vTH = aTree.y;`,
+        vTN = normalize(mat3(modelMatrix) * tn);`,
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
         "#include <common>",
         `#include <common>
-        uniform float uTime, uFrost, uLightning, uLampOn;
+        uniform float uFrost, uWet, uLightning, uLampOn;
         uniform vec3 uLightDir, uFogCol, uLamp1, uLamp2;
-        uniform sampler2D uNoise;
-        varying vec3 vTW; varying vec3 vTN; varying float vTH;`,
+        varying vec3 vTW; varying vec3 vTN;`,
       )
       .replace(
         "#include <color_fragment>",
         `#include <color_fragment>
-        // Subtle bark variation
-        float bark = texture2D(uNoise, vTW.xy * 0.6 + vTW.zy * 0.4).r;
-        diffuseColor.rgb *= 0.68 + 0.64 * bark;
-        // Rime frost & snow encrusting upper & windward branch surfaces
+        diffuseColor.rgb *= mix(1.0, 0.72, uWet);
         if (uFrost > 0.005) {
           float up = smoothstep(-0.15, 0.72, vTN.y);
-          float rime = clamp((up * 0.75 + 0.32) * (0.4 + 0.8 * bark) * uFrost * 1.25, 0.0, 1.0);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.85, 0.96), rime * 0.85);
+          float rime = clamp((up * 0.78 + 0.28) * uFrost * 1.15, 0.0, 1.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.85, 0.96), rime * 0.82);
         }`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.28, uWet * 0.65);`,
       )
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        // Streetlamp rim glow & lightning flash backlighting tree silhouettes
         float dL1 = length(vTW - uLamp1);
         float dL2 = length(vTW - uLamp2);
-        vec3 rim = vec3(1.0, 0.72, 0.4) * (exp(-dL1 * 0.11) * 0.42 + exp(-dL2 * 0.09) * 0.28) * uLampOn;
+        vec3 rim = vec3(1.0, 0.72, 0.4) * (exp(-dL1 * 0.11) * 0.38 + exp(-dL2 * 0.09) * 0.24) * uLampOn;
         float skyRim = max(0.0, dot(vTN, normalize(uLightDir))) * 0.5 + 0.25;
-        rim += vec3(0.65, 0.8, 1.0) * uLightning * skyRim * 0.75;
+        rim += vec3(0.65, 0.8, 1.0) * uLightning * skyRim * 0.7;
         totalEmissiveRadiance += rim * (0.65 + uFrost * 0.7);`,
       )
       .replace(
@@ -616,7 +721,99 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
       );
   };
 
-  // Place 48 trees along both flanks + deeper forest silhouettes
+  // Seasonal alpha-tested foliage material (zero alpha-blending overdraw on mobile TBDR!)
+  const foliageMat = new THREE.MeshStandardMaterial({
+    map: pbr.foliage.map,
+    alphaMap: pbr.foliage.alphaMap,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.55,
+    metalness: 0.0,
+    envMapIntensity: 0.75,
+  });
+  foliageMat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, {
+      uTime: common.uTime, uWind, uGust, uFrost: common.uFrost, uWet,
+      uLightning, uFogCol: common.uFogCol, uLamp1: common.uLamp1, uLampOn: common.uLampOn,
+      uTreeBurst, uFoliageScale, uFoliageCol,
+    });
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        attribute vec4 aTree;
+        attribute vec3 aLeafCenter;
+        uniform float uTime, uWind, uGust, uFoliageScale;
+        uniform vec4 uTreeBurst;
+        varying vec3 vFW; varying float vFSeed;`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        vec4 instBase = vec4(0.0, 0.0, 0.0, 1.0);
+        #ifdef USE_INSTANCING
+          instBase = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        #endif
+        float fScale = clamp(uFoliageScale, 0.0, 1.25);
+        if (fScale < 0.02) {
+          transformed = aLeafCenter;
+        } else {
+          transformed = mix(aLeafCenter, transformed, fScale);
+          float sway = aTree.x;
+          float ph = uTime * (1.7 + uGust * 2.0) + instBase.x * 0.4 + instBase.z * 0.27 + aTree.z;
+          float bend = (uWind * 0.17 + (sin(ph) * 0.1 + sin(ph * 2.7) * 0.05) * (0.45 + uGust * 1.15)) * sway;
+          float tAge = uTime - uTreeBurst.w;
+          float tDist = length(instBase.xz - uTreeBurst.xz);
+          if (tAge >= 0.0 && tAge < 2.0 && tDist < 4.5) {
+            bend += exp(-tAge * 2.6) * (1.0 - smoothstep(0.5, 4.5, tDist)) * sin(tAge * 26.0) * 0.28 * sway;
+          }
+          transformed.x += bend;
+          transformed.z += bend * 0.35;
+        }
+        vFSeed = fract(instBase.x * 0.13 + instBase.z * 0.29 + aTree.z);`,
+      )
+      .replace(
+        "#include <worldpos_vertex>",
+        `#include <worldpos_vertex>
+        vec4 fwp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          fwp = instanceMatrix * fwp;
+        #endif
+        vFW = (modelMatrix * fwp).xyz;`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uFrost, uWet, uLightning, uLampOn;
+        uniform vec3 uFogCol, uLamp1, uFoliageCol;
+        varying vec3 vFW; varying float vFSeed;`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        vec3 leafHue = uFoliageCol * (0.78 + 0.45 * vFSeed);
+        diffuseColor.rgb *= leafHue * mix(1.0, 0.78, uWet);`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>\nroughnessFactor = mix(0.68, 0.22, uWet * 0.75);`,
+      )
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+        float dl = length(vFW - uLamp1);
+        totalEmissiveRadiance += vec3(1.0, 0.72, 0.4) * exp(-dl * 0.12) * 0.32 * uLampOn + vec3(0.6, 0.78, 1.0) * uLightning * 0.35;`,
+      )
+      .replace(
+        "#include <dithering_fragment>",
+        `#include <dithering_fragment>
+        float fd = length(cameraPosition - vFW);
+        float ff = clamp(1.0 - exp(-max(0.0, fd - 10.0) * 0.011), 0.0, 0.96);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogCol + vec3(0.35, 0.5, 0.8) * uLightning * 0.25, ff);`,
+      );
+  };
+
   type Placement = { pos: THREE.Vector3; rotY: number; scale: number; proto: number };
   const placements: Placement[] = [];
   let pSeed = 42;
@@ -626,25 +823,27 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
   };
 
   for (let i = 0; i < 24; i++) {
-    const z = -12 - i * 7.6 + (pr() - 0.5) * 3.2;
+    const z = -11 - i * 7.6 + (pr() - 0.5) * 3.0;
     for (const s of [-1, 1]) {
-      const row = i % 2 === 0 ? 10.8 + pr() * 5.2 : 16.5 + pr() * 14.0;
+      const row = i % 2 === 0 ? 10.2 + pr() * 4.5 : 16.0 + pr() * 13.0;
       placements.push({
         pos: new THREE.Vector3(s * row, 0, z),
         rotY: pr() * Math.PI * 2,
-        scale: 0.85 + pr() * 0.72,
+        scale: 0.88 + pr() * 0.68,
         proto: Math.floor(pr() * prototypes.length),
       });
     }
   }
 
   const treeMeshes: THREE.InstancedMesh[] = [];
+  const foliageMeshes: THREE.InstancedMesh[] = [];
   const treeInfos = new Map<THREE.InstancedMesh, TreeInstanceInfo[]>();
   const dummy = new THREE.Object3D();
 
   prototypes.forEach((proto, pIdx) => {
     const list = placements.filter((pl) => pl.proto === pIdx);
-    const im = new THREE.InstancedMesh(proto.geo, treeMat, list.length);
+    const im = new THREE.InstancedMesh(proto.barkGeo, barkMat, list.length);
+    const fm = new THREE.InstancedMesh(proto.leafGeo, foliageMat, list.length);
     const infos: TreeInstanceInfo[] = [];
     list.forEach((pl, idx) => {
       dummy.position.copy(pl.pos);
@@ -652,6 +851,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
       dummy.scale.setScalar(pl.scale);
       dummy.updateMatrix();
       im.setMatrixAt(idx, dummy.matrix);
+      fm.setMatrixAt(idx, dummy.matrix);
       infos.push({
         position: pl.pos.clone(),
         height: proto.height * pl.scale,
@@ -660,16 +860,20 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
       });
     });
     im.instanceMatrix.needsUpdate = true;
+    fm.instanceMatrix.needsUpdate = true;
     im.userData = { kind: "tree" };
-    group.add(im);
-    treeMeshes.push(im);
+    fm.userData = { kind: "tree" };
+    group.add(im, fm);
+    treeMeshes.push(im, fm);
+    foliageMeshes.push(fm);
     treeInfos.set(im, infos);
+    treeInfos.set(fm, infos);
   });
 
-  // Distant dark treeline silhouette arc near the horizon (-225m) so the horizon looks wooded
+  // Horizon wooded silhouette arc
   const bandGeo = new THREE.CylinderGeometry(235, 235, 16, 48, 1, true, Math.PI * 0.65, Math.PI * 0.7);
   const bandMat = new THREE.ShaderMaterial({
-    uniforms: { uFogCol: common.uFogCol, uFrost: common.uFrost, uLightning: uLightning, uNoise: common.uNoise },
+    uniforms: { uFogCol: common.uFogCol, uFrost: common.uFrost, uLightning, uNoise: common.uNoise },
     transparent: true,
     depthWrite: false,
     side: THREE.BackSide,
@@ -678,7 +882,7 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
       varying vec2 vUv; uniform vec3 uFogCol; uniform float uFrost, uLightning; uniform sampler2D uNoise;
       void main() {
         float h = texture2D(uNoise, vec2(vUv.x * 11.0, 0.35)).r * 0.55 + texture2D(uNoise, vec2(vUv.x * 29.0, 0.75)).g * 0.35;
-        float gap = smoothstep(0.03, 0.08, abs(vUv.x - 0.5)); // road opening at the vanishing point!
+        float gap = smoothstep(0.03, 0.08, abs(vUv.x - 0.5));
         float mask = (1.0 - smoothstep(h * 0.65, h * 0.65 + 0.08, vUv.y)) * gap;
         vec3 c = mix(uFogCol * 0.45, vec3(0.55, 0.65, 0.78), uFrost * 0.35) + vec3(0.3, 0.45, 0.7) * uLightning * 0.25;
         gl_FragColor = vec4(c, mask * 0.75);
@@ -702,27 +906,28 @@ export function buildEnv3D(common: Record<string, { value: any }>): Env3DHandle 
     lampHitboxes,
     treeMeshes,
     treeInfos,
-    update(t, wind, gust, lightning, lightningDir, lampOn) {
+    update(t, wind, gust, lightning, lightningDir, lampOn, season, wetness) {
       uWind.value = wind;
       uGust.value = gust;
       uLightning.value = lightning;
       uLightDir.value.copy(lightningDir);
+      uWet.value = wetness;
+      uLeafFall.value = season.leafFall;
+      uFoliageScale.value = season.foliageScale;
+      uFoliageCol.value.copy(season.foliageCol);
+      for (const fm of foliageMeshes) fm.visible = season.foliageScale > 0.02;
 
-      // Update per-lamp interactive surge & bulb color
       const frost = common.uFrost.value as number;
       for (let i = 0; i < lamps.length; i++) {
         const l = lamps[i];
         const age = t - l.boostAt;
         if (age >= 0 && age < 2.6) {
-          // Electrical flare + rapid stutter decay
           const flicker = 0.7 + 0.3 * Math.sin(age * 48.0) * Math.sin(age * 19.0);
           l.boost = 1.0 + 2.6 * Math.exp(-age * 1.45) * flicker;
         } else {
           l.boost = 1.0;
         }
-        if (i < lampReflArr.length) {
-          lampReflArr[i].w = l.boost;
-        }
+        if (i < lampReflArr.length) lampReflArr[i].w = l.boost;
         const br = Math.min(2.2, (0.3 + 0.85 * lampOn) * (0.85 + 0.45 * (l.boost - 1)));
         l.bulbMat.color.copy(dimCol).lerp(warmCol, lampOn).lerp(coldCol, frost * 0.72).multiplyScalar(br);
       }
