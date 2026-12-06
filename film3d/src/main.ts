@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { SHOTS, DURATION, shotAt, energyAt, smooth } from "../../src/film/cut";
-import { refCam, LOOK_TARGET, BENCH_CENTER, PHOTO_HFOV, PHOTO_VFOV, FOV_V, CAM_H } from "./geo";
+import { refCam, LOOK_TARGET, PHOTO_HFOV, PHOTO_VFOV, FOV_V, CAM_H } from "./geo";
 import { Stage } from "./scene";
 import { viewIsClean, viewWhy } from "./view";
 import { makeNoiseTexture } from "./noise";
@@ -298,7 +298,6 @@ const BEAT_DROPS: [number, number][] = [
   [37.57, 1.00],
 ];
 const AV_LEAD = 0.075;
-let lastDropBeatIdx = -1;
 function beatDropAt(t: number): { pulse: number; sub: number; beatAge: number } {
   const lt = t + AV_LEAD;
   if (lt < 28.0 || lt > 39.6) return { pulse: 0, sub: 0, beatAge: 9 };
@@ -375,19 +374,6 @@ function frame(dt: number) {
   const pulse = beat.pulse * S.mix;
   const sub = beat.sub * S.mix;
   const beatAge = S.mix > 0.1 ? beat.beatAge : 9;
-  if (S.playing) {
-    const lt = S.t + AV_LEAD;
-    let hitIdx = -1;
-    for (let i = 0; i < BEAT_DROPS.length; i++) {
-      if (lt >= BEAT_DROPS[i][0] && lt - BEAT_DROPS[i][0] < 0.14) hitIdx = i;
-    }
-    if (hitIdx !== -1 && hitIdx !== lastDropBeatIdx && BEAT_DROPS[hitIdx][1] >= 0.85) {
-      stage.burst(BENCH_CENTER, S.fx, 1.2);
-    }
-    lastDropBeatIdx = hitIdx;
-  } else {
-    lastDropBeatIdx = -1;
-  }
   stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();

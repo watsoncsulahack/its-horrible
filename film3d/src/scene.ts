@@ -630,11 +630,11 @@ export class Stage {
     c.uDeWarm.value = day.deWarm; c.uSkyK.value = day.skyK; c.uSkyTop.value.copy(day.skyTop); c.uSkyHor.value.copy(day.skyHor); c.uHaze.value = day.haze;
     c.uLampOn.value = day.lamp; c.uFogCol.value.copy(day.fogCol); c.uFogK.value = day.fogK;
     c.uRainVis.value = day.rainVis; c.uRainCol.value.copy(day.rainCol); c.uVig.value = day.vig;
-    // Subwoofer-cone axial vibration on the bench (feet planted, body & slats vibrate along Z)
+    // Subwoofer-cone axial vibration on the bench (2x excursion: feet planted, body & slats vibrate along Z)
     this.bench.scale.set(1, 1, 1);
-    this.bench.position.set(0, 0, env.sub * 0.022);
+    this.bench.position.set(0, 0, env.sub * 0.044);
     this.benchMirror.scale.set(1, -1, 1);
-    this.benchMirror.position.set(0, 0, env.sub * 0.022);
+    this.benchMirror.position.set(0, 0, env.sub * 0.044);
 
     const haloU = (this.beatHalo.material as THREE.ShaderMaterial).uniforms;
     haloU.uPulse.value = env.pulse;

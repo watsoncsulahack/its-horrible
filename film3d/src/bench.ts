@@ -122,8 +122,8 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         if (abs(uSub) > 0.0005) {
           float flex = smoothstep(0.04, 0.72, position.y);
           float cone = 1.0 - smoothstep(0.0, 1.25, abs(position.x));
-          transformed.z += uSub * (0.046 * flex + 0.034 * cone * flex);
-          transformed.x *= 1.0 + abs(uSub) * 0.016 * flex;
+          transformed.z += uSub * (0.092 * flex + 0.068 * cone * flex);
+          transformed.x *= 1.0 + abs(uSub) * 0.032 * flex;
         }`,
       )
       .replace(
