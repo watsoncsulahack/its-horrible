@@ -12,7 +12,7 @@ const qs = new URLSearchParams(location.search);
 const MANUAL = qs.has("manual");
 const FIXED_DPR = qs.has("fixed");
 const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
-const MAX_DPR = 1.5;
+const MAX_DPR = 2.25;
 
 // ---------------- renderer ----------------
 const canvas = document.getElementById("gl") as HTMLCanvasElement;
@@ -91,8 +91,9 @@ let stage: Stage;
 async function boot() {
   const [bg, chair] = await Promise.all([load("/scenes/wide-bg.jpg"), load("/scenes/chair.png")]);
   bg.colorSpace = chair.colorSpace = THREE.SRGBColorSpace;
-  bg.anisotropy = 4;
-  chair.anisotropy = 4;
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  bg.anisotropy = maxAniso;
+  chair.anisotropy = maxAniso;
   chair.generateMipmaps = true;
   // environment for wet speculars: the plate itself wrapped as a reflection probe
   const pm = new THREE.PMREMGenerator(renderer);
@@ -128,16 +129,16 @@ let slowFor = 0, fastFor = 0, frostLow = false, frostWas = false;
 function adapt(dt: number) {
   if (FIXED_DPR || MANUAL) return;
   S.frameMs += (dt * 1000 - S.frameMs) * 0.08;
-  if (S.frameMs > 24) { slowFor += dt; fastFor = 0; } else if (S.frameMs < 15) { fastFor += dt; slowFor = 0; } else { slowFor = 0; fastFor = 0; }
-  // frost is the heavy look: render it at ~78% resolution while it is visible (soft frost reads fine at lower res)
-  if (S.frost > 0.12) frostLow = true; else if (S.frost < 0.03) frostLow = false;
+  if (S.frameMs > 34) { slowFor += dt; fastFor = 0; } else if (S.frameMs < 18) { fastFor += dt; slowFor = 0; } else { slowFor = 0; fastFor = 0; }
+  if (S.frost > 0.14) frostLow = true; else if (S.frost < 0.03) frostLow = false;
   const full = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-  const cap = frostLow ? Math.max(0.7, full * 0.78) : full;
+  const floorDpr = Math.min(full, 1.25);
+  const cap = frostLow ? Math.max(floorDpr, full * 0.85) : full;
   if (dpr > cap + 0.01) { dpr = cap; resize(); }
   else if (frostWas && !frostLow && dpr < full) { dpr = full; resize(); }
   frostWas = frostLow;
-  if (slowFor > 0.8 && dpr > 0.7) { dpr = Math.max(0.7, dpr - 0.15); slowFor = 0; resize(); }
-  else if (fastFor > 3 && dpr < cap) { dpr = Math.min(cap, dpr + 0.1); fastFor = 0; resize(); }
+  if (slowFor > 1.2 && dpr > floorDpr) { dpr = Math.max(floorDpr, dpr - 0.15); slowFor = 0; resize(); }
+  else if (fastFor > 3 && dpr < cap) { dpr = Math.min(cap, dpr + 0.15); fastFor = 0; resize(); }
 }
 
 // ---------------- camera pose (pure) + viewport clamp ----------------
@@ -157,7 +158,7 @@ function computePose(cam: THREE.PerspectiveCamera, P: Pose) {
   posV.set(
     P.cx * 0.09 + Math.sin(c * 0.29) * 0.22 + Math.sin(c * 0.71) * 0.04,
     CAM_H - P.cy * 0.02 + Math.sin(c * 0.23) * 0.06,
-    -(P.cs - 1) * 0.9 + Math.sin(c * 0.17) * 0.18 + (portrait ? 0.9 : 0),
+    -(P.cs - 1) * 0.9 + Math.sin(c * 0.17) * 0.18 + (portrait ? 0.25 : 0),
   );
   posV.x += Math.sin(c * 23.1) * 0.004 * P.shake;
   posV.y += Math.sin(c * 19.7) * 0.004 * P.shake;
@@ -168,8 +169,8 @@ function computePose(cam: THREE.PerspectiveCamera, P: Pose) {
   cam.position.copy(tgtV).add(offV);
   if (cam.position.y < 0.25) cam.position.y = 0.25;
   cam.lookAt(tgtV);
-  const push = 1 + (P.cs - 1) * (portrait ? 0.3 : 0.85);
-  let vf = (FOV_V * (portrait ? 1.45 : 1)) / (push * P.zoom);
+  const push = 1 + (P.cs - 1) * (portrait ? 0.35 : 0.85);
+  let vf = (FOV_V * (portrait ? 1.15 : 1)) / (push * P.zoom);
   const hfMax = PHOTO_HFOV * 1.05;
   vf = Math.min(vf, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hfMax / 2) / camera.aspect)));
   cam.fov = vf;
@@ -284,6 +285,7 @@ function triggerFreeze() {
   S.manualFrostAt = S.fx;
   if ("vibrate" in navigator) navigator.vibrate?.(12);
 }
+let manualBassAt = -100;
 
 // ---------------- beat-drop pulse (10ms-measured transients with 75ms AV latency lead) ----------------
 const BEAT_DROPS: [number, number][] = [
@@ -381,10 +383,15 @@ function frame(dt: number) {
   S.frost = frost;
   const rain = Math.max(rain0, 0.3 * frost);
   const beat = beatDropAt(S.t);
-  const pulse = beat.pulse * S.mix;
-  const sub = beat.sub * S.mix;
-  const beatAge = S.mix > 0.1 ? beat.beatAge : 9;
-  const beatAmp = beat.beatAmp * S.mix;
+  const tapAge = S.fx - manualBassAt;
+  const tapActive = tapAge >= 0 && tapAge < 1.15;
+  const tapPulse = tapActive ? smooth(tapAge / 0.012) * Math.exp(-tapAge * 6.0) : 0;
+  const tapSub = tapActive ? tapPulse * Math.sin(tapAge * 115.0 + 0.4) : 0;
+  const useTap = tapActive && (!S.playing || tapAge < beat.beatAge);
+  const pulse = Math.max(beat.pulse * S.mix, tapPulse);
+  const sub = Math.abs(tapSub) > Math.abs(beat.sub * S.mix) ? tapSub : beat.sub * S.mix;
+  const beatAge = useTap ? tapAge : (S.mix > 0.1 ? beat.beatAge : 9);
+  const beatAmp = useTap ? 1.0 : beat.beatAmp * S.mix;
   stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, beatAmp, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();
@@ -415,7 +422,8 @@ function burstAt(x: number, y: number) {
   ndc.set((x / W) * 2 - 1, -(y / H) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const hit = ray.intersectObject(stage.bench, false)[0];
-  let p: THREE.Vector3 | null = hit ? hit.point : null;
+  let p: THREE.Vector3 | null = hit ? new THREE.Vector3(hit.point.x, 0, hit.point.z) : null;
+  if (hit) manualBassAt = S.fx;
   if (!p) {
     p = new THREE.Vector3();
     if (!ray.ray.intersectPlane(ground, p) || p.distanceTo(camera.position) > 14) {

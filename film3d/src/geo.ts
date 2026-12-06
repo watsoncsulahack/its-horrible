@@ -76,4 +76,4 @@ export const PLATE_V1 = 6.5; // below the photo (ground right in front of the ca
 // always real geometry behind these bounds; staying inside them keeps the view to the photo plus a modest mirrored apron.
 export const LIM_M = 0.3;
 export const LIM_V0 = -0.9;
-export const LIM_V1 = 3.0;
+export const LIM_V1 = 1.015;
