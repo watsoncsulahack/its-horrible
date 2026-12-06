@@ -51,6 +51,7 @@ export class Stage {
   private fall = 0;
   plate!: THREE.Mesh;
   plateMats!: { plain: THREE.MeshBasicMaterial; frost: THREE.MeshBasicMaterial };
+  private flashScale = 9;
   private benchU: any[] = [];
   private overlayMat!: THREE.ShaderMaterial;
   private coneMats: THREE.ShaderMaterial[] = [];
@@ -581,17 +582,18 @@ export class Stage {
     c.uDeWarm.value = day.deWarm; c.uSkyK.value = day.skyK; c.uSkyTop.value.copy(day.skyTop); c.uSkyHor.value.copy(day.skyHor); c.uHaze.value = day.haze;
     c.uLampOn.value = day.lamp; c.uFogCol.value.copy(day.fogCol); c.uFogK.value = day.fogK;
     c.uRainVis.value = day.rainVis; c.uRainCol.value.copy(day.rainCol); c.uVig.value = day.vig;
-    // Chair beat-drop pulse: scales smoothly around the bench's planted base
+    // Chair beat-drop pulse: grounded horizontal/depth bass thump + subtle tremor (wider than tall)
     const p = env.pulse;
-    const sx = 1 + p * 0.045;
-    const sy = 1 + p * 0.075;
-    const sz = 1 + p * 0.045;
+    const sx = 1 + p * 0.038;
+    const sy = 1 + p * 0.012;
+    const sz = 1 + p * 0.032;
     const px = BENCH_CENTER.x;
     const pz = Z_SEAT_FRONT - SEAT_DEPTH * 0.5;
+    const tremor = p > 0.02 ? Math.sin(env.t * 88) * 0.005 * p : 0;
     this.bench.scale.set(sx, sy, sz);
-    this.bench.position.set(px * (1 - sx), 0, pz * (1 - sz));
+    this.bench.position.set(px * (1 - sx) + tremor * 0.6, 0, pz * (1 - sz) + tremor);
     this.benchMirror.scale.set(sx, -sy, sz);
-    this.benchMirror.position.set(px * (1 - sx), 0, pz * (1 - sz));
+    this.benchMirror.position.set(px * (1 - sx) + tremor * 0.6, 0, pz * (1 - sz) + tremor);
 
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;
@@ -616,7 +618,7 @@ export class Stage {
     this.hemi.color.copy(day.hemiCol).lerp(this.hemiFrost, env.frost);
     (this.ground.material as THREE.ShadowMaterial).opacity = day.shadow * (0.3 + 0.7 * day.lamp);
     const age = env.t - c.uBurst.value.w;
-    this.flash.intensity = age >= 0 && age < 1 ? 9 * Math.exp(-age * 7) : 0;
+    this.flash.intensity = age >= 0 && age < 1 ? this.flashScale * Math.exp(-age * 7) : 0;
   }
 
   /** Compile every program up front so the first freeze doesn't hitch. */
@@ -629,7 +631,8 @@ export class Stage {
     this.coldCard.visible = false;
   }
 
-  burst(p: THREE.Vector3, t: number) {
+  burst(p: THREE.Vector3, t: number, flashScale = 9) {
+    this.flashScale = flashScale;
     this.common.uBurst.value.set(p.x, p.y, p.z, t);
     this.flash.position.copy(p).add(new THREE.Vector3(0, 0.45, 0.25));
   }

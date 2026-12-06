@@ -285,31 +285,33 @@ function triggerFreeze() {
   if ("vibrate" in navigator) navigator.vibrate?.(12);
 }
 
-// ---------------- beat-drop pulse (synced to late-song bass hits in its-horrible.mp3) ----------------
+// ---------------- beat-drop pulse (10ms-measured transients with 75ms AV latency lead) ----------------
 const BEAT_DROPS: [number, number][] = [
-  [28.35, 0.72],
-  [31.80, 0.92],
+  [28.34, 0.72],
+  [29.21, 0.42],
+  [31.82, 0.94],
   [32.70, 0.52],
-  [34.05, 0.96],
-  [34.45, 0.54],
-  [35.35, 1.00],
-  [36.25, 0.54],
-  [37.55, 1.00],
+  [34.03, 0.96],
+  [34.45, 0.48],
+  [35.36, 1.00],
+  [36.25, 0.52],
+  [37.57, 1.00],
 ];
+const AV_LEAD = 0.075;
 let lastDropBeatIdx = -1;
 function beatPulseAt(t: number): number {
-  if (t < 28.0 || t > 39.8) return 0;
+  const lt = t + AV_LEAD;
+  if (lt < 28.0 || lt > 39.6) return 0;
   let peak = 0;
   for (const [bt, amp] of BEAT_DROPS) {
-    const age = t - bt;
-    if (age >= -0.02 && age < 0.85) {
-      const a = Math.max(0, age + 0.02);
-      const env = smooth(a / 0.035) * Math.exp(-a * 6.5) * amp;
+    const age = lt - bt;
+    if (age >= -0.015 && age < 0.72) {
+      const a = Math.max(0, age + 0.015);
+      const env = smooth(a / 0.014) * Math.exp(-a * 8.5) * amp;
       if (env > peak) peak = env;
     }
   }
-  const sustain = t >= 31.6 && t <= 38.4 ? Math.max(0, (energyAt(t) - 0.44) * 0.55) : 0;
-  return Math.min(1, Math.max(peak, sustain));
+  return Math.min(1, peak);
 }
 
 // ---------------- frame ----------------
@@ -318,8 +320,11 @@ let last = performance.now();
 function frame(dt: number) {
   dt = Math.min(dt, 0.1);
   S.fx += dt;
-  // The song clock only follows the audio. Paused or never started: it stays put (0:00 or the paused spot).
-  if (S.playing && !audio.paused) S.t = audio.currentTime;
+  // Smooth 60fps song clock synced to audio.currentTime (avoids mobile audio.currentTime quantization lag)
+  if (S.playing && !audio.paused) {
+    S.t += dt;
+    if (Math.abs(S.t - audio.currentTime) > 0.045) S.t = audio.currentTime;
+  }
   S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / 0.9));
   // inertia only after release; idle -> drift back to the director's framing (only while playing)
   const L = S.lim;
@@ -359,12 +364,13 @@ function frame(dt: number) {
   const rain = Math.max(rain0, 0.3 * frost);
   const pulse = beatPulseAt(S.t) * S.mix;
   if (S.playing) {
+    const lt = S.t + AV_LEAD;
     let hitIdx = -1;
     for (let i = 0; i < BEAT_DROPS.length; i++) {
-      if (S.t >= BEAT_DROPS[i][0] && S.t - BEAT_DROPS[i][0] < 0.15) hitIdx = i;
+      if (lt >= BEAT_DROPS[i][0] && lt - BEAT_DROPS[i][0] < 0.14) hitIdx = i;
     }
     if (hitIdx !== -1 && hitIdx !== lastDropBeatIdx && BEAT_DROPS[hitIdx][1] >= 0.85) {
-      stage.burst(BENCH_CENTER, S.fx);
+      stage.burst(BENCH_CENTER, S.fx, 1.6);
     }
     lastDropBeatIdx = hitIdx;
   } else {

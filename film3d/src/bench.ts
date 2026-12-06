@@ -163,12 +163,13 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
         roughnessFactor = mix(0.85, 0.42, uWet);
+        roughnessFactor = mix(roughnessFactor, 0.26, uPulse * 0.45);
         roughnessFactor = mix(roughnessFactor, 0.6, fm);`,
       )
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance = photoCol * (uBake + uPulse * 0.28) * uGain + vec3(0.7,0.85,1.0)*glint + vec3(1.0, 0.78, 0.5) * uPulse * 0.14;`,
+        totalEmissiveRadiance = photoCol * (uBake + uPulse * 0.06) * uGain + vec3(0.7,0.85,1.0)*glint;`,
       )
       .replace(
         "#include <dithering_fragment>",
