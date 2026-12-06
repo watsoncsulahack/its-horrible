@@ -149,7 +149,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         vec2 suv = clamp((ruv - uRect.xy) / uRect.zw, vec2(0.002), vec2(0.998));
         vec4 texelColor = texture2D(map, suv);
         if (uPulse > 0.004) {
-          float vib = uPulse * 0.024;
+          float vib = uPulse * 0.036;
           vec2 dir = vec2(cos(uTime * 195.0), sin(uTime * 155.0) * 0.62);
           float roll = sin(ruv.y * 46.0 + uTime * 210.0) * vib * 0.34;
           vec2 uvA = clamp(suv + dir * vib + vec2(roll, 0.0), vec2(0.002), vec2(0.998));

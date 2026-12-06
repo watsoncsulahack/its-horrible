@@ -387,9 +387,11 @@ function frame(dt: number) {
   const tapActive = tapAge >= 0 && tapAge < 0.75;
   const tapPulse = tapActive ? smooth(tapAge / 0.012) * Math.exp(-tapAge * 6.0) : 0;
   const tapSub = tapActive ? tapPulse * Math.sin(tapAge * 115.0 + 0.4) : 0;
+  const useTap = tapActive && (!S.playing || tapAge < beat.beatAge);
   const pulse = Math.max(beat.pulse * S.mix, tapPulse);
   const sub = Math.abs(tapSub) > Math.abs(beat.sub * S.mix) ? tapSub : beat.sub * S.mix;
-  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, dt }, dayState, camera.aspect);
+  const beatAge = useTap ? tapAge : (S.mix > 0.1 ? beat.beatAge : 9);
+  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();
   renderer.render(stage.scene, camera);
