@@ -3,7 +3,7 @@ import {
   IMG_W, IMG_H, rayDir, refCam, PLATE_FAR, LAMP1, LAMP2, BENCH_CENTER, PLATE_M, PLATE_V0, PLATE_V1,
   Z_SEAT_FRONT, SEAT_DEPTH, SEAT_TOP,
 } from "./geo";
-import { buildBenchGeometry, benchMaterial } from "./bench";
+import { buildBenchGeometry, benchMaterial, getBenchSurfaces } from "./bench";
 import type { DayState } from "./day";
 
 const NOISE = /* glsl */ `
@@ -46,6 +46,8 @@ export class Stage {
   };
   private coldCard!: THREE.Mesh;
   private beatHalo!: THREE.Mesh;
+  private bassDroplets!: THREE.Mesh;
+  private bassMist!: THREE.Mesh;
   private warm = new THREE.Color(0xffc98a);
   private cold = new THREE.Color(0x9cc4ff);
   private hemiFrost = new THREE.Color(0x9ab8e8);
@@ -118,6 +120,10 @@ export class Stage {
     scene.add(this.buildContactShadow());
     this.beatHalo = this.buildBeatHalo();
     scene.add(this.beatHalo);
+    this.bassDroplets = this.buildBassDroplets(opts.mobile ? 900 : 1500);
+    scene.add(this.bassDroplets);
+    this.bassMist = this.buildBassMist(opts.mobile ? 180 : 280);
+    scene.add(this.bassMist);
     this.pickables = [this.bench, this.ground];
 
     // ---------- atmosphere ----------
@@ -325,6 +331,9 @@ export class Stage {
         uniform sampler2D uNoise;
         void main(){
           if (uPulse < 0.004 && uBeatAge > 0.75) discard;
+          // Strictly keep the halo on the foreground ground around the bench feet (never behind the backrest)
+          float frontMask = smoothstep(${(Z_SEAT_FRONT - SEAT_DEPTH - 0.15).toFixed(2)}, ${(Z_SEAT_FRONT + 0.15).toFixed(2)}, vW.z);
+          if (frontMask < 0.01) discard;
           // Elliptical distance around the bench footprint
           vec2 d = (vUv * 2.0 - 1.0) * vec2(1.0, 1.28);
           float r = length(d);
@@ -332,11 +341,11 @@ export class Stage {
           float n = texture2D(uNoise, vW.xz * 0.45 + 0.2).r;
           float puddleBoost = 0.75 + 0.55 * n;
           // Soft pool right under/around the bench feet + crisp expanding shockwave ring
-          float core = exp(-r * r * 4.6) * uPulse * 0.95;
+          float core = exp(-r * r * 5.2) * uPulse * 0.72;
           float ringR = 0.22 + min(0.88, uBeatAge * 1.45);
           float ringFade = exp(-uBeatAge * 3.8) * step(0.0, uBeatAge) * (1.0 - smoothstep(0.25, 0.95, r));
-          float ring = exp(-pow((r - ringR) * 10.5, 2.0)) * ringFade * 0.75;
-          float a = (core + ring) * puddleBoost * (0.55 + 0.45 * uLampOn);
+          float ring = exp(-pow((r - ringR) * 10.5, 2.0)) * ringFade * 0.65;
+          float a = (core + ring) * puddleBoost * frontMask * (0.55 + 0.45 * uLampOn);
           vec3 warmCol = vec3(1.0, 0.76, 0.46);
           vec3 coldCol = vec3(0.58, 0.80, 1.0);
           vec3 col = mix(warmCol, coldCol, uFrost);
@@ -349,6 +358,174 @@ export class Stage {
     );
     mesh.position.set(BENCH_CENTER.x, 0.005, Z_SEAT_FRONT - SEAT_DEPTH / 2);
     mesh.renderOrder = 2;
+    return mesh;
+  }
+
+  private sampleBenchPoints(n: number) {
+    const surfaces = getBenchSurfaces();
+    const totalW = surfaces.reduce((s, f) => s + f.weight, 0);
+    const origin = new Float32Array(n * 3);
+    const norm = new Float32Array(n * 3);
+    const rand = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      let pick = Math.random() * totalW;
+      let surf = surfaces[0];
+      for (const s of surfaces) {
+        pick -= s.weight;
+        if (pick <= 0) { surf = s; break; }
+      }
+      const u = Math.random();
+      const v = Math.random();
+      origin[i * 3 + 0] = surf.x0 + (surf.x1 - surf.x0) * u;
+      origin[i * 3 + 1] = surf.y;
+      origin[i * 3 + 2] = surf.z0 + (surf.z1 - surf.z0) * v;
+      norm[i * 3 + 0] = (Math.random() - 0.5) * 0.22;
+      norm[i * 3 + 1] = surf.normalY;
+      norm[i * 3 + 2] = surf.normalZ + (Math.random() - 0.5) * 0.18;
+      rand[i * 4 + 0] = Math.random();
+      rand[i * 4 + 1] = Math.random();
+      rand[i * 4 + 2] = Math.random();
+      rand[i * 4 + 3] = Math.random();
+    }
+    return { origin, norm, rand };
+  }
+
+  /** Cymatic water droplets bouncing off the bench slats in standing-wave clusters on deep bass. */
+  private buildBassDroplets(n: number) {
+    const base = new THREE.PlaneGeometry(1, 1);
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = base.index;
+    g.setAttribute("position", base.getAttribute("position"));
+    g.setAttribute("uv", base.getAttribute("uv"));
+    const { origin, norm, rand } = this.sampleBenchPoints(n);
+    g.setAttribute("aOrigin", new THREE.InstancedBufferAttribute(origin, 3));
+    g.setAttribute("aNorm", new THREE.InstancedBufferAttribute(norm, 3));
+    g.setAttribute("aRand", new THREE.InstancedBufferAttribute(rand, 4));
+    g.instanceCount = n;
+
+    const m = new THREE.ShaderMaterial({
+      uniforms: {
+        ...this.common,
+        uPulse: { value: 0 },
+        uBeatAge: { value: 9 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      vertexShader: `
+        attribute vec3 aOrigin, aNorm;
+        attribute vec4 aRand;
+        uniform float uTime, uPulse, uBeatAge, uFrost, uLampOn;
+        uniform vec3 uLamp1, uLamp2;
+        varying vec2 vUv; varying float vA; varying vec3 vCol;
+        void main() {
+          vUv = uv;
+          float active = step(uBeatAge, 0.75) * (1.0 - uFrost * 0.75);
+          // Cymatic standing-wave nodes across the length of each slat
+          float wave = 0.35 + 0.65 * abs(sin(aOrigin.x * 6.8 + aRand.z * 1.4) * cos(aOrigin.x * 2.7));
+          // Parabolic ballistic bounce off the vibrating slat + secondary micro-hop
+          float tLocal = max(0.0, uBeatAge - aRand.x * 0.045);
+          float v0 = mix(0.65, 1.55, aRand.y) * wave * (0.55 + 0.55 * uPulse);
+          float grav = 4.6;
+          float h1 = max(0.0, v0 * tLocal - 0.5 * grav * tLocal * tLocal);
+          // Secondary low chatter bounce from ongoing bass rumble
+          float t2 = max(0.0, tLocal - (2.0 * v0 / grav));
+          float h2 = max(0.0, v0 * 0.42 * t2 - 0.5 * grav * t2 * t2);
+          float h = h1 + h2;
+          vec3 p = aOrigin + normalize(aNorm) * h;
+          p.x += sin(uTime * 14.0 + aRand.w * 30.0) * 0.008 * uPulse;
+
+          float size = mix(0.007, 0.015, aRand.w) * (0.85 + 0.35 * uPulse);
+          vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+          vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+          vec3 wp = p + right * position.x * size + up * position.y * size;
+
+          float lifeFade = exp(-uBeatAge * 2.8) * smoothstep(0.0, 0.015, h + 0.001);
+          float dL1 = exp(-length(p - uLamp1) * 0.06);
+          float dL2 = exp(-length(p - uLamp2) * 0.06);
+          vCol = mix(vec3(0.72, 0.80, 0.90), vec3(1.0, 0.84, 0.62), (dL1 * 0.7 + dL2 * 0.4) * uLampOn);
+          vA = active * lifeFade * smoothstep(0.003, 0.02, h) * mix(0.45, 0.88, aRand.y);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+          if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv; varying float vA; varying vec3 vCol;
+        void main() {
+          float r = length(vUv * 2.0 - 1.0);
+          float drop = 1.0 - smoothstep(0.15, 0.95, r);
+          float spec = (1.0 - smoothstep(0.0, 0.42, length(vUv - vec2(0.38, 0.65)))) * 0.35;
+          float a = drop * vA;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(vCol + spec, a);
+        }
+      `,
+    });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 4;
+    return mesh;
+  }
+
+  /** Fine atomized mist cloud rising in the exact shape of the bench slats on deep bass. */
+  private buildBassMist(n: number) {
+    const base = new THREE.PlaneGeometry(1, 1);
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = base.index;
+    g.setAttribute("position", base.getAttribute("position"));
+    g.setAttribute("uv", base.getAttribute("uv"));
+    const { origin, norm, rand } = this.sampleBenchPoints(n);
+    g.setAttribute("aOrigin", new THREE.InstancedBufferAttribute(origin, 3));
+    g.setAttribute("aNorm", new THREE.InstancedBufferAttribute(norm, 3));
+    g.setAttribute("aRand", new THREE.InstancedBufferAttribute(rand, 4));
+    g.instanceCount = n;
+
+    const m = new THREE.ShaderMaterial({
+      uniforms: {
+        ...this.common,
+        uPulse: { value: 0 },
+        uBeatAge: { value: 9 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      vertexShader: `
+        attribute vec3 aOrigin, aNorm;
+        attribute vec4 aRand;
+        uniform float uTime, uPulse, uBeatAge, uFrost, uLampOn;
+        varying vec2 vUv; varying float vA; varying vec3 vCol;
+        void main() {
+          vUv = uv;
+          float active = step(uBeatAge, 0.95) * (1.0 - uFrost * 0.7);
+          float rise = (0.015 + uBeatAge * mix(0.14, 0.28, aRand.y)) * (0.65 + 0.55 * uPulse);
+          vec3 p = aOrigin + normalize(aNorm) * rise;
+          p.x += sin(uTime * 3.0 + aRand.z * 20.0) * 0.025 * uBeatAge;
+          float size = mix(0.06, 0.14, aRand.w) * (0.7 + uBeatAge * 1.4);
+          vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+          vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+          vec3 wp = p + right * position.x * size + up * position.y * size;
+
+          float env = smoothstep(0.0, 0.05, uBeatAge) * exp(-uBeatAge * 2.3);
+          vCol = mix(vec3(0.68, 0.74, 0.84), vec3(0.92, 0.82, 0.70), 0.35 * uLampOn);
+          vA = active * env * mix(0.045, 0.095, aRand.x);
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+          if (vA < 0.004) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv; varying float vA; varying vec3 vCol;
+        void main() {
+          float r = length(vUv * 2.0 - 1.0);
+          float soft = exp(-r * r * 3.2) * (1.0 - smoothstep(0.4, 1.0, r));
+          float a = soft * vA;
+          if (a < 0.003) discard;
+          gl_FragColor = vec4(vCol, a);
+        }
+      `,
+    });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
     return mesh;
   }
 
@@ -630,16 +807,26 @@ export class Stage {
     c.uDeWarm.value = day.deWarm; c.uSkyK.value = day.skyK; c.uSkyTop.value.copy(day.skyTop); c.uSkyHor.value.copy(day.skyHor); c.uHaze.value = day.haze;
     c.uLampOn.value = day.lamp; c.uFogCol.value.copy(day.fogCol); c.uFogK.value = day.fogK;
     c.uRainVis.value = day.rainVis; c.uRainCol.value.copy(day.rainCol); c.uVig.value = day.vig;
-    // Subwoofer-cone axial vibration on the bench (2x excursion: feet planted, body & slats vibrate along Z)
+    // Grounded subwoofer micro-tremor on the bench while atomized droplets & mist bounce off its shape
     this.bench.scale.set(1, 1, 1);
-    this.bench.position.set(0, 0, env.sub * 0.044);
+    this.bench.position.set(0, 0, env.sub * 0.012);
     this.benchMirror.scale.set(1, -1, 1);
-    this.benchMirror.position.set(0, 0, env.sub * 0.044);
+    this.benchMirror.position.set(0, 0, env.sub * 0.012);
 
     const haloU = (this.beatHalo.material as THREE.ShaderMaterial).uniforms;
     haloU.uPulse.value = env.pulse;
     haloU.uBeatAge.value = env.beatAge;
     this.beatHalo.visible = env.pulse > 0.004 || env.beatAge < 0.75;
+
+    const dropU = (this.bassDroplets.material as THREE.ShaderMaterial).uniforms;
+    dropU.uPulse.value = env.pulse;
+    dropU.uBeatAge.value = env.beatAge;
+    this.bassDroplets.visible = env.beatAge < 0.75;
+
+    const mistU = (this.bassMist.material as THREE.ShaderMaterial).uniforms;
+    mistU.uPulse.value = env.pulse;
+    mistU.uBeatAge.value = env.beatAge;
+    this.bassMist.visible = env.beatAge < 0.95;
 
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;
@@ -655,9 +842,10 @@ export class Stage {
     this.fall += env.dt * (1 - 0.9 * env.frost);
     c.uFall.value = this.fall;
     this.overlayMat.uniforms.uAspect.value = aspect;
-    const flick = 0.93 + 0.07 * Math.sin(env.t * 37) * Math.sin(env.t * 11);
-    this.spot1.intensity = (3.2 + 2.5 * env.energy) * flick * day.lamp;
-    this.spot2.intensity = (1.4 + 1.2 * env.energy) * day.lamp;
+    const flick = 0.95 + 0.05 * Math.sin(env.t * 37) * Math.sin(env.t * 11);
+    // Keep spot intensities steady so the seat top never flashes a white specular pulse on beats
+    this.spot1.intensity = 3.2 * flick * day.lamp;
+    this.spot2.intensity = 1.4 * day.lamp;
     this.hemi.intensity = day.hemiInt + env.frost * 0.25;
     this.spot1.color.lerpColors(this.warm, this.cold, env.frost);
     this.spot2.color.lerpColors(this.warm, this.cold, env.frost);
@@ -673,10 +861,14 @@ export class Stage {
     this.plate.material = this.plateMats.frost;
     this.coldCard.visible = true;
     this.beatHalo.visible = true;
+    this.bassDroplets.visible = true;
+    this.bassMist.visible = true;
     renderer.compile(this.scene, camera);
     this.plate.material = keep;
     this.coldCard.visible = false;
     this.beatHalo.visible = false;
+    this.bassDroplets.visible = false;
+    this.bassMist.visible = false;
   }
 
   burst(p: THREE.Vector3, t: number, flashScale = 9) {

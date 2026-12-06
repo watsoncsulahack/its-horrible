@@ -72,6 +72,41 @@ export function buildBenchGeometry() {
   return geo;
 }
 
+export type SlatSurface = {
+  x0: number; x1: number;
+  y: number; z0: number; z1: number;
+  normalY: number; normalZ: number;
+  weight: number;
+};
+
+/** Exact top surfaces of the 3 seat slats & 3 backrest slats for cymatic droplet & mist emission. */
+export function getBenchSurfaces(): SlatSurface[] {
+  const out: SlatSurface[] = [];
+  const zf = Z_SEAT_FRONT;
+  const seatXL = atZ(640, 640, zf).x;
+  const seatXR = atZ(1186, 640, zf).x;
+  const slats: [number, number][] = [[0, 0.125], [0.148, 0.273], [0.296, SEAT_DEPTH]];
+  for (const [a, b] of slats) {
+    out.push({ x0: seatXL + 0.03, x1: seatXR - 0.03, y: SEAT_TOP + 0.004, z0: zf - b, z1: zf - a, normalY: 1, normalZ: 0.08, weight: 1.1 });
+  }
+  const tilt = Math.tan(BACK_TILT);
+  const backSlats: [number, number][] = [[482, 525], [532, 568], [576, 608]];
+  const bx = (px: number, z: number) => atZ(px, 560, z).x;
+  for (const [pt, pb] of backSlats) {
+    let z = Z_BACK0;
+    for (let i = 0; i < 3; i++) {
+      const yc = atZ(917, (pt + pb) / 2, z).y;
+      z = Z_BACK0 - (yc - SEAT_TOP) * tilt;
+    }
+    const yt = atZ(917, pt, z).y;
+    const xl = bx(677, z) + 0.03;
+    const xr = bx(1150, z) - 0.03;
+    // Top edge of each backrest slat + front upper face
+    out.push({ x0: xl, x1: xr, y: yt + 0.004, z0: z - 0.018, z1: z + 0.02, normalY: 0.96, normalZ: 0.28, weight: 0.85 });
+  }
+  return out;
+}
+
 export type BenchUniforms = {
   uRefVP: { value: THREE.Matrix4 };
   uRect: { value: THREE.Vector4 };
@@ -120,10 +155,8 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         if (uMirror > 0.5) restW.y = -restW.y;
         vRefClip = uRefVP * restW;
         if (abs(uSub) > 0.0005) {
-          float flex = smoothstep(0.04, 0.72, position.y);
-          float cone = 1.0 - smoothstep(0.0, 1.25, abs(position.x));
-          transformed.z += uSub * (0.092 * flex + 0.068 * cone * flex);
-          transformed.x *= 1.0 + abs(uSub) * 0.032 * flex;
+          float flex = smoothstep(0.05, 0.72, position.y);
+          transformed.z += uSub * 0.016 * flex;
         }`,
       )
       .replace(
@@ -174,8 +207,8 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(0.85, 0.42, uWet);
-        roughnessFactor = mix(roughnessFactor, 0.6, fm);`,
+        roughnessFactor = mix(0.88, 0.58, uWet);
+        roughnessFactor = mix(roughnessFactor, 0.65, fm);`,
       )
       .replace(
         "#include <emissivemap_fragment>",
