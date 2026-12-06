@@ -80,7 +80,7 @@ export type BenchUniforms = {
   uWet: { value: number };
   uMirror: { value: number };
   uTime: { value: number };
-  uPulse: { value: number };
+  uSub: { value: number };
 };
 
 /** MeshStandardMaterial with the photo projected on it from the reference camera. */
@@ -95,7 +95,7 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
     uWet: { value: 1 },
     uMirror: { value: mirror ? 1 : 0 },
     uTime: { value: 0 },
-    uPulse: { value: 0 },
+    uSub: { value: 0 },
     uGain: { value: new THREE.Vector3(1, 1, 1) },
     uNoise: { value: noise },
   } as any;
@@ -111,20 +111,32 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform mat4 uRefVP; uniform float uMirror;\nvarying vec4 vRefClip; varying vec3 vWPos;")
+      .replace("#include <common>", "#include <common>\nuniform mat4 uRefVP; uniform float uMirror; uniform float uSub;\nvarying vec4 vRefClip; varying vec3 vWPos;")
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        // Keep texture projection locked to rest pose; displace mesh vertices like a subwoofer cone
+        vec4 restW = modelMatrix * vec4(position, 1.0);
+        if (uMirror > 0.5) restW.y = -restW.y;
+        vRefClip = uRefVP * restW;
+        if (abs(uSub) > 0.0005) {
+          float flex = smoothstep(0.04, 0.72, position.y);
+          float cone = 1.0 - smoothstep(0.0, 1.25, abs(position.x));
+          transformed.z += uSub * (0.046 * flex + 0.034 * cone * flex);
+          transformed.x *= 1.0 + abs(uSub) * 0.016 * flex;
+        }`,
+      )
       .replace(
         "#include <worldpos_vertex>",
         `#include <worldpos_vertex>
         vec4 wp4 = modelMatrix * vec4(transformed, 1.0);
-        vWPos = wp4.xyz;
-        vec4 src = wp4; if (uMirror > 0.5) src.y = -src.y;
-        vRefClip = uRefVP * src;`,
+        vWPos = wp4.xyz;`,
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
         "#include <common>",
         `#include <common>
-        uniform vec4 uRect; uniform float uBake; uniform float uFrost; uniform float uWet; uniform float uMirror; uniform float uTime; uniform float uPulse; uniform vec3 uGain; uniform sampler2D uNoise;
+        uniform vec4 uRect; uniform float uBake; uniform float uFrost; uniform float uWet; uniform float uMirror; uniform float uTime; uniform vec3 uGain; uniform sampler2D uNoise;
         varying vec4 vRefClip; varying vec3 vWPos;
         vec3 photoCol;
         float hh(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
@@ -163,13 +175,12 @@ export function benchMaterial(tex: THREE.Texture, mirror = false, noise: THREE.T
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
         roughnessFactor = mix(0.85, 0.42, uWet);
-        roughnessFactor = mix(roughnessFactor, 0.26, uPulse * 0.45);
         roughnessFactor = mix(roughnessFactor, 0.6, fm);`,
       )
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance = photoCol * (uBake + uPulse * 0.06) * uGain + vec3(0.7,0.85,1.0)*glint;`,
+        totalEmissiveRadiance = photoCol * uBake * uGain + vec3(0.7,0.85,1.0)*glint;`,
       )
       .replace(
         "#include <dithering_fragment>",

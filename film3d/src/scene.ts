@@ -13,7 +13,7 @@ float nn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
 float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*nn(p); p=p*2.03+vec2(17.1,9.2); a*=0.5; } return s; }
 `;
 
-export type Env = { t: number; rain: number; frost: number; energy: number; pulse: number; dt: number };
+export type Env = { t: number; rain: number; frost: number; energy: number; pulse: number; sub: number; beatAge: number; dt: number };
 
 export class Stage {
   scene = new THREE.Scene();
@@ -45,6 +45,7 @@ export class Stage {
     uNoise: { value: null as THREE.Texture | null },
   };
   private coldCard!: THREE.Mesh;
+  private beatHalo!: THREE.Mesh;
   private warm = new THREE.Color(0xffc98a);
   private cold = new THREE.Color(0x9cc4ff);
   private hemiFrost = new THREE.Color(0x9ab8e8);
@@ -115,6 +116,8 @@ export class Stage {
     this.ground.renderOrder = 1;
     scene.add(this.ground);
     scene.add(this.buildContactShadow());
+    this.beatHalo = this.buildBeatHalo();
+    scene.add(this.beatHalo);
     this.pickables = [this.bench, this.ground];
 
     // ---------- atmosphere ----------
@@ -302,6 +305,51 @@ export class Stage {
     m.position.set(BENCH_CENTER.x, 0.003, Z_SEAT_FRONT - SEAT_DEPTH / 2);
     m.renderOrder = 1;
     return m;
+  }
+
+  /** Ground-plane halo glow pulsing around the base of the bench on beat drops. */
+  private buildBeatHalo() {
+    const m = new THREE.ShaderMaterial({
+      uniforms: {
+        ...this.common,
+        uPulse: { value: 0 },
+        uBeatAge: { value: 9 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `
+        varying vec2 vUv; varying vec3 vW;
+        uniform float uPulse, uBeatAge, uFrost, uLampOn;
+        uniform sampler2D uNoise;
+        void main(){
+          if (uPulse < 0.004 && uBeatAge > 0.75) discard;
+          // Elliptical distance around the bench footprint
+          vec2 d = (vUv * 2.0 - 1.0) * vec2(1.0, 1.28);
+          float r = length(d);
+          // Modulate gently by wet asphalt noise so the halo hugs cracks & puddles
+          float n = texture2D(uNoise, vW.xz * 0.45 + 0.2).r;
+          float puddleBoost = 0.75 + 0.55 * n;
+          // Soft pool right under/around the bench feet + crisp expanding shockwave ring
+          float core = exp(-r * r * 4.6) * uPulse * 0.95;
+          float ringR = 0.22 + min(0.88, uBeatAge * 1.45);
+          float ringFade = exp(-uBeatAge * 3.8) * step(0.0, uBeatAge) * (1.0 - smoothstep(0.25, 0.95, r));
+          float ring = exp(-pow((r - ringR) * 10.5, 2.0)) * ringFade * 0.75;
+          float a = (core + ring) * puddleBoost * (0.55 + 0.45 * uLampOn);
+          vec3 warmCol = vec3(1.0, 0.76, 0.46);
+          vec3 coldCol = vec3(0.58, 0.80, 1.0);
+          vec3 col = mix(warmCol, coldCol, uFrost);
+          gl_FragColor = vec4(col * a, 1.0);
+        }`,
+    });
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.8, 3.8).rotateX(-Math.PI / 2),
+      m,
+    );
+    mesh.position.set(BENCH_CENTER.x, 0.005, Z_SEAT_FRONT - SEAT_DEPTH / 2);
+    mesh.renderOrder = 2;
+    return mesh;
   }
 
   private buildCone(lamp: THREE.Vector3, k: number) {
@@ -582,24 +630,22 @@ export class Stage {
     c.uDeWarm.value = day.deWarm; c.uSkyK.value = day.skyK; c.uSkyTop.value.copy(day.skyTop); c.uSkyHor.value.copy(day.skyHor); c.uHaze.value = day.haze;
     c.uLampOn.value = day.lamp; c.uFogCol.value.copy(day.fogCol); c.uFogK.value = day.fogK;
     c.uRainVis.value = day.rainVis; c.uRainCol.value.copy(day.rainCol); c.uVig.value = day.vig;
-    // Chair beat-drop pulse: grounded horizontal/depth bass thump + subtle tremor (wider than tall)
-    const p = env.pulse;
-    const sx = 1 + p * 0.038;
-    const sy = 1 + p * 0.012;
-    const sz = 1 + p * 0.032;
-    const px = BENCH_CENTER.x;
-    const pz = Z_SEAT_FRONT - SEAT_DEPTH * 0.5;
-    const tremor = p > 0.02 ? Math.sin(env.t * 88) * 0.005 * p : 0;
-    this.bench.scale.set(sx, sy, sz);
-    this.bench.position.set(px * (1 - sx) + tremor * 0.6, 0, pz * (1 - sz) + tremor);
-    this.benchMirror.scale.set(sx, -sy, sz);
-    this.benchMirror.position.set(px * (1 - sx) + tremor * 0.6, 0, pz * (1 - sz) + tremor);
+    // Subwoofer-cone axial vibration on the bench (feet planted, body & slats vibrate along Z)
+    this.bench.scale.set(1, 1, 1);
+    this.bench.position.set(0, 0, env.sub * 0.022);
+    this.benchMirror.scale.set(1, -1, 1);
+    this.benchMirror.position.set(0, 0, env.sub * 0.022);
+
+    const haloU = (this.beatHalo.material as THREE.ShaderMaterial).uniforms;
+    haloU.uPulse.value = env.pulse;
+    haloU.uBeatAge.value = env.beatAge;
+    this.beatHalo.visible = env.pulse > 0.004 || env.beatAge < 0.75;
 
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;
       u.uTime.value = env.t;
       u.uWet.value = (1 - env.frost * 0.7) * day.refl;
-      u.uPulse.value = p;
+      u.uSub.value = env.sub;
       u.uGain.value.copy(day.benchGain);
     }
     // the frost plate shader / cold mist card only exist while there is frost
@@ -626,9 +672,11 @@ export class Stage {
     const keep = this.plate.material;
     this.plate.material = this.plateMats.frost;
     this.coldCard.visible = true;
+    this.beatHalo.visible = true;
     renderer.compile(this.scene, camera);
     this.plate.material = keep;
     this.coldCard.visible = false;
+    this.beatHalo.visible = false;
   }
 
   burst(p: THREE.Vector3, t: number, flashScale = 9) {

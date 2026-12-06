@@ -299,19 +299,28 @@ const BEAT_DROPS: [number, number][] = [
 ];
 const AV_LEAD = 0.075;
 let lastDropBeatIdx = -1;
-function beatPulseAt(t: number): number {
+function beatDropAt(t: number): { pulse: number; sub: number; beatAge: number } {
   const lt = t + AV_LEAD;
-  if (lt < 28.0 || lt > 39.6) return 0;
+  if (lt < 28.0 || lt > 39.6) return { pulse: 0, sub: 0, beatAge: 9 };
   let peak = 0;
+  let sub = 0;
+  let minAge = 9;
   for (const [bt, amp] of BEAT_DROPS) {
     const age = lt - bt;
-    if (age >= -0.015 && age < 0.72) {
+    if (age >= -0.015 && age < 0.75) {
       const a = Math.max(0, age + 0.015);
-      const env = smooth(a / 0.014) * Math.exp(-a * 8.5) * amp;
+      if (a < minAge) minAge = a;
+      const env = smooth(a / 0.012) * Math.exp(-a * 6.5) * amp;
       if (env > peak) peak = env;
+      // Rapid subwoofer cone excursion (multi-frequency oscillation pushing forward/back)
+      sub += env * Math.sin(a * 115.0 + 0.4);
     }
   }
-  return Math.min(1, peak);
+  return {
+    pulse: Math.min(1, peak),
+    sub: Math.max(-1, Math.min(1, sub)),
+    beatAge: minAge,
+  };
 }
 
 // ---------------- frame ----------------
@@ -362,7 +371,10 @@ function frame(dt: number) {
   const frost = Math.max(frostAuto(S.t) * S.mix, frostManual(S.fx - S.manualFrostAt), (window as any).__frostForce ?? 0);
   S.frost = frost;
   const rain = Math.max(rain0, 0.3 * frost);
-  const pulse = beatPulseAt(S.t) * S.mix;
+  const beat = beatDropAt(S.t);
+  const pulse = beat.pulse * S.mix;
+  const sub = beat.sub * S.mix;
+  const beatAge = S.mix > 0.1 ? beat.beatAge : 9;
   if (S.playing) {
     const lt = S.t + AV_LEAD;
     let hitIdx = -1;
@@ -370,13 +382,13 @@ function frame(dt: number) {
       if (lt >= BEAT_DROPS[i][0] && lt - BEAT_DROPS[i][0] < 0.14) hitIdx = i;
     }
     if (hitIdx !== -1 && hitIdx !== lastDropBeatIdx && BEAT_DROPS[hitIdx][1] >= 0.85) {
-      stage.burst(BENCH_CENTER, S.fx, 1.6);
+      stage.burst(BENCH_CENTER, S.fx, 1.2);
     }
     lastDropBeatIdx = hitIdx;
   } else {
     lastDropBeatIdx = -1;
   }
-  stage.update({ t: S.fx, rain, frost, energy, pulse, dt }, dayState, camera.aspect);
+  stage.update({ t: S.fx, rain, frost, energy, pulse, sub, beatAge, dt }, dayState, camera.aspect);
   void shot;
   renderer.clear();
   renderer.render(stage.scene, camera);
