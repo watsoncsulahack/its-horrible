@@ -120,9 +120,9 @@ export class Stage {
     scene.add(this.buildContactShadow());
     this.beatHalo = this.buildBeatHalo();
     scene.add(this.beatHalo);
-    this.bassDroplets = this.buildBassDroplets(opts.mobile ? 1000 : 1600);
+    this.bassDroplets = this.buildBassDroplets(opts.mobile ? 1100 : 1700);
     scene.add(this.bassDroplets);
-    this.bassMist = this.buildBassMist(opts.mobile ? 220 : 320);
+    this.bassMist = this.buildBassMist(opts.mobile ? 360 : 520);
     scene.add(this.bassMist);
     this.pickables = [this.bench, this.ground];
 
@@ -435,16 +435,16 @@ export class Stage {
           vec3 p = aOrigin + normalize(aNorm) * h;
           p.x += sin(uTime * 16.0 + aRand.w * 30.0) * 0.012 * uBeatAmp;
 
-          float size = mix(0.018, 0.038, aRand.w) * (0.85 + 0.35 * uBeatAmp);
+          float size = mix(0.024, 0.048, aRand.w) * (0.9 + 0.4 * uBeatAmp);
           vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
           vec3 wp = p + right * position.x * size + up * position.y * size;
 
-          float lifeFade = exp(-uBeatAge * 1.9);
+          float lifeFade = exp(-uBeatAge * 1.5);
           float dL1 = exp(-length(p - uLamp1) * 0.055);
           float dL2 = exp(-length(p - uLamp2) * 0.055);
-          vCol = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.84, 0.58), (dL1 * 0.75 + dL2 * 0.45) * uLampOn);
-          vA = active * lifeFade * smoothstep(0.002, 0.025, h + 0.012) * mix(0.45, 0.92, aRand.y) * uBeatAmp;
+          vCol = mix(vec3(0.82, 0.90, 1.0), vec3(1.0, 0.86, 0.62), (dL1 * 0.75 + dL2 * 0.45) * uLampOn);
+          vA = active * lifeFade * smoothstep(0.002, 0.02, h + 0.015) * mix(0.7, 1.35, aRand.y) * uBeatAmp;
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
           if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }
@@ -489,7 +489,7 @@ export class Stage {
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.NormalBlending,
+      blending: THREE.AdditiveBlending,
       vertexShader: `
         attribute vec3 aOrigin, aNorm;
         attribute vec4 aRand;
@@ -497,18 +497,18 @@ export class Stage {
         varying vec2 vUv; varying float vA; varying vec3 vCol;
         void main() {
           vUv = uv;
-          float active = step(uBeatAge, 1.15) * (1.0 - uFrost * 0.65);
-          float rise = (0.025 + uBeatAge * mix(0.24, 0.52, aRand.y)) * (0.65 + 0.55 * uBeatAmp);
+          float active = step(uBeatAge, 1.25) * (1.0 - uFrost * 0.45);
+          float rise = (0.04 + uBeatAge * mix(0.26, 0.58, aRand.y)) * (0.7 + 0.5 * uBeatAmp);
           vec3 p = aOrigin + normalize(aNorm) * rise;
-          p.x += sin(uTime * 3.2 + aRand.z * 20.0) * 0.035 * uBeatAge;
-          float size = mix(0.11, 0.22, aRand.w) * (0.75 + uBeatAge * 1.1);
+          p.x += sin(uTime * 3.8 + aRand.z * 20.0) * 0.04 * uBeatAge;
+          float size = mix(0.14, 0.28, aRand.w) * (0.85 + uBeatAge * 1.15);
           vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
           vec3 wp = p + right * position.x * size + up * position.y * size;
 
-          float env = smoothstep(0.0, 0.04, uBeatAge) * exp(-uBeatAge * 1.85);
-          vCol = mix(vec3(0.70, 0.77, 0.88), vec3(0.94, 0.84, 0.72), 0.35 * uLampOn);
-          vA = active * env * mix(0.08, 0.17, aRand.x) * uBeatAmp;
+          float env = smoothstep(0.0, 0.03, uBeatAge) * exp(-uBeatAge * 1.45);
+          vCol = mix(vec3(0.66, 0.78, 0.94), vec3(1.0, 0.85, 0.65), 0.45 * uLampOn);
+          vA = active * env * mix(0.32, 0.62, aRand.x) * (0.65 + 0.55 * uBeatAmp);
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
           if (vA < 0.004) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }
@@ -517,10 +517,10 @@ export class Stage {
         varying vec2 vUv; varying float vA; varying vec3 vCol;
         void main() {
           float r = length(vUv * 2.0 - 1.0);
-          float soft = exp(-r * r * 3.2) * (1.0 - smoothstep(0.4, 1.0, r));
+          float soft = exp(-r * r * 2.6) * (1.0 - smoothstep(0.45, 1.0, r));
           float a = soft * vA;
           if (a < 0.003) discard;
-          gl_FragColor = vec4(vCol, a);
+          gl_FragColor = vec4(vCol * a, 1.0);
         }
       `,
     });
@@ -829,7 +829,7 @@ export class Stage {
     mistU.uPulse.value = env.pulse;
     mistU.uBeatAge.value = env.beatAge;
     mistU.uBeatAmp.value = env.beatAmp;
-    this.bassMist.visible = env.beatAge < 1.15;
+    this.bassMist.visible = env.beatAge < 1.25;
 
     for (const u of this.benchU) {
       u.uFrost.value = env.frost;

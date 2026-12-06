@@ -343,7 +343,7 @@ function frame(dt: number) {
     S.t += dt;
     if (Math.abs(S.t - audio.currentTime) > 0.045) S.t = audio.currentTime;
   }
-  S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / 0.9));
+  S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / (S.playing ? 0.25 : 0.9)));
   // inertia only after release; idle -> drift back to the director's framing (only while playing)
   const L = S.lim;
   if (!S.dragging) {
