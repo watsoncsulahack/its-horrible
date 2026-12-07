@@ -283,23 +283,46 @@ function frostManual(age: number) {
 }
 const CAN_VIBRATE = typeof navigator !== "undefined" && typeof navigator.vibrate === "function";
 let lastBuzzIdx = -1;
-function buzz(pattern: number | number[]) {
-  if (!CAN_VIBRATE) return;
-  try { navigator.vibrate(pattern); } catch {}
+const vibLog = { src: "-", ret: "-" };
+function updateVibHud() {
+  const el = document.getElementById("vibstat");
+  if (!el) return;
+  const ua = (navigator as any).userActivation;
+  const uas = ua ? `act=${ua.isActive ? 1 : 0}/st=${ua.hasBeenActive ? 1 : 0}` : "ua=n/a";
+  el.textContent = `api=${CAN_VIBRATE ? 1 : 0} ${uas} ${vibLog.src}:${vibLog.ret}`;
+}
+function buzz(pattern: number | number[], src = "raw"): boolean {
+  if (!CAN_VIBRATE) { vibLog.src = src; vibLog.ret = "noapi"; updateVibHud(); return false; }
+  let ok = false;
+  try {
+    ok = Boolean(navigator.vibrate(pattern));
+    if (!ok && Array.isArray(pattern) && pattern.length > 0) {
+      ok = Boolean(navigator.vibrate(pattern[0]));
+    }
+  } catch (err: any) {
+    vibLog.src = src;
+    vibLog.ret = "err";
+    updateVibHud();
+    return false;
+  }
+  vibLog.src = src;
+  vibLog.ret = String(ok);
+  updateVibHud();
+  return ok;
 }
 function stopBuzz() {
   if (!CAN_VIBRATE) return;
   try { navigator.vibrate(0); } catch {}
 }
-function buzzBass(amp: number) {
+function buzzBass(amp: number, src = "beat") {
   // Punchy 808 slam + brief sub-rumble tail matching the ~0.28s bass decay
   const slam = Math.round(135 + 75 * amp);
   const tail = Math.round(45 + 45 * amp);
-  buzz([slam, 26, tail]);
+  buzz([slam, 26, tail], src);
 }
 function triggerFreeze() {
   S.manualFrostAt = S.fx;
-  buzz(12);
+  buzz(12, "frz");
 }
 let manualBassAt = -100;
 
@@ -356,7 +379,7 @@ function frame(dt: number) {
       const [bt, amp] = BEAT_DROPS[i];
       if (i !== lastBuzzIdx && S.t >= bt - 0.008 && prevT < bt + 0.08 && S.t < bt + 0.12) {
         lastBuzzIdx = i;
-        buzzBass(amp);
+        buzzBass(amp, `b${i}`);
         break;
       }
     }
@@ -438,7 +461,7 @@ function burstAt(x: number, y: number) {
   ray.setFromCamera(ndc, camera);
   const hit = ray.intersectObject(stage.bench, false)[0];
   let p: THREE.Vector3 | null = hit ? new THREE.Vector3(hit.point.x, 0, hit.point.z) : null;
-  if (hit) { manualBassAt = S.fx; buzzBass(0.85); }
+  if (hit) { manualBassAt = S.fx; buzzBass(0.85, "tap"); }
   if (!p) {
     p = new THREE.Vector3();
     if (!ray.ray.intersectPlane(ground, p) || p.distanceTo(camera.position) > 14) {
@@ -641,6 +664,13 @@ bar.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagati
 bar.addEventListener("pointermove", (e) => { if (scrubbing) scrubTo(e.clientX); });
 bar.addEventListener("pointerup", () => { scrubbing = false; });
 bar.addEventListener("pointercancel", () => { scrubbing = false; });
+
+const vibBtn = document.getElementById("vibbtn");
+vibBtn?.addEventListener("click", () => {
+  manualBassAt = S.fx;
+  buzz(200, "btn");
+});
+updateVibHud();
 
 let lastLyric = "";
 function updateUI() {

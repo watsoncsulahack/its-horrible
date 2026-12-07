@@ -32,10 +32,13 @@
   #bar::before { background: rgba(255,255,255,.14); }
   #fill { background: rgba(255,255,255,.6); transform-origin: left; transform: scaleX(0); }
   body.failed::after { content: "WebGL unavailable"; position: fixed; inset: 0; display: grid; place-items: center; color: #889; }
+  #vibhud { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 999px; background: rgba(12,14,18,.72); border: 1px solid rgba(255,255,255,.16); color: rgba(235,240,248,.9); font: 11px/1.2 ui-monospace, monospace; white-space: nowrap; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  #vibbtn { appearance: none; border: 1px solid rgba(255,255,255,.28); background: rgba(255,255,255,.12); color: #fff; border-radius: 999px; padding: 3px 9px; font: 600 11px/1.2 ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
 </style>
 </head>
 <body>
   <div id="stage"><canvas id="gl"></canvas></div>
+  <div id="vibhud"><button id="vibbtn" type="button">Test Vib</button><span id="vibstat">init</span></div>
   <div id="lyric"></div>
   <div id="ui">
     <button id="play" aria-label="Play">
