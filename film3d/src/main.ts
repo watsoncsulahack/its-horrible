@@ -5,12 +5,14 @@ import { Stage } from "./scene";
 import { viewIsClean, viewWhy } from "./view";
 import { makeNoiseTexture } from "./noise";
 import { CYCLE_SECONDS, START_PHASE, evalDay, makeDayState } from "./day";
+import { createTrailer } from "./trailer";
 
 declare const __BUILD__: string;
 const V = `?v=${__BUILD__}`;
 const qs = new URLSearchParams(location.search);
 const MANUAL = qs.has("manual");
 const FIXED_DPR = qs.has("fixed");
+const IS_TRAILER = qs.has("trailer");
 const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
 const MAX_DPR = 2.25;
 
@@ -22,6 +24,7 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: "high-performance",
   alpha: false,
   stencil: false,
+  preserveDrawingBuffer: IS_TRAILER,
 });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NoToneMapping;
@@ -116,10 +119,11 @@ async function boot() {
 
 // ---------------- sizing + adaptive DPR ----------------
 let W = 1, H = 1;
+let exportSize: { w: number; h: number } | null = null;
 function resize() {
-  W = window.innerWidth;
-  H = window.innerHeight;
-  renderer.setPixelRatio(dpr);
+  W = exportSize ? exportSize.w : window.innerWidth;
+  H = exportSize ? exportSize.h : window.innerHeight;
+  renderer.setPixelRatio(exportSize ? 1 : dpr);
   renderer.setSize(W, H, false);
   camera.aspect = W / H;
   camera.updateProjectionMatrix();
@@ -127,7 +131,7 @@ function resize() {
 window.addEventListener("resize", resize);
 let slowFor = 0, fastFor = 0, frostLow = false, frostWas = false;
 function adapt(dt: number) {
-  if (FIXED_DPR || MANUAL) return;
+  if (FIXED_DPR || MANUAL || exportSize) return;
   S.frameMs += (dt * 1000 - S.frameMs) * 0.08;
   if (S.frameMs > 34) { slowFor += dt; fastFor = 0; } else if (S.frameMs < 18) { fastFor += dt; slowFor = 0; } else { slowFor = 0; fastFor = 0; }
   if (S.frost > 0.14) frostLow = true; else if (S.frost < 0.03) frostLow = false;
@@ -327,6 +331,7 @@ const dayState = makeDayState();
 let last = performance.now();
 function frame(dt: number) {
   dt = Math.min(dt, 0.1);
+  trailer?.beforeFrame(dt);
   S.fx += dt;
   // Tight 60fps PLL song clock locked cleanly to audio.currentTime (eliminates quantization step + beat drift)
   if (S.playing && !audio.paused) {
@@ -386,6 +391,7 @@ function frame(dt: number) {
   renderer.clear();
   renderer.render(stage.scene, camera);
   renderer.render(stage.overlay, stage.overlayCam);
+  trailer?.afterRender();
   if (S.pendingInput) {
     S.lat.push(performance.now() - S.pendingInput);
     if (S.lat.length > 200) S.lat.shift();
@@ -623,6 +629,39 @@ function updateUI() {
     if (ly) lyricEl.classList.add("in");
   }
 }
+
+const trailer = IS_TRAILER
+  ? createTrailer({
+      getW: () => W,
+      getH: () => H,
+      getAudio: () => audio,
+      glCanvas: canvas,
+      getFx: () => S.fx,
+      getPhase: () => S.phase,
+      getLyric: () => (S.playing ? shotAt(S.t).lyric || "" : ""),
+      getPlaying: () => S.playing,
+      setState: (p) => {
+        if (p.t !== undefined) S.t = p.t;
+        if (p.playing !== undefined) { S.playing = p.playing; setPlayingUI(p.playing); }
+        if (p.touched !== undefined) S.touched = p.touched;
+        if (p.yaw !== undefined) S.yaw = p.yaw;
+        if (p.pitch !== undefined) S.pitch = p.pitch;
+        if (p.zoom !== undefined) S.zoom = p.zoom;
+        if (p.vYaw !== undefined) S.vYaw = p.vYaw;
+        if (p.vPitch !== undefined) S.vPitch = p.vPitch;
+        if (p.dayShift !== undefined) S.dayShift = p.dayShift;
+        if (p.dragging !== undefined) S.dragging = p.dragging;
+        if (p.manualFrostAt !== undefined) S.manualFrostAt = p.manualFrostAt;
+      },
+      setExportSize: (w, h) => {
+        exportSize = w && h ? { w, h } : null;
+        resize();
+      },
+      tapAt: (nx, ny) => burstAt(nx * W, ny * H),
+      triggerFreeze: () => triggerFreeze(),
+      hideUI: () => { ui.classList.remove("show"); clearTimeout(uiTimer); },
+    })
+  : null;
 
 // ---------------- test hooks ----------------
 (window as any).__three = {

@@ -1,0 +1,8 @@
+{
+  "name": "it's horrible — 3D",
+  "short_name": "it's horrible",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10"
+}
