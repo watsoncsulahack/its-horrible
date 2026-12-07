@@ -281,9 +281,25 @@ function frostManual(age: number) {
   if (age < 0) return 0;
   return smooth(age / 3.0) * (1 - smooth((age - 5.5) / 3.5));
 }
+const CAN_VIBRATE = typeof navigator !== "undefined" && typeof navigator.vibrate === "function";
+let lastBuzzIdx = -1;
+function buzz(pattern: number | number[]) {
+  if (!CAN_VIBRATE) return;
+  try { navigator.vibrate(pattern); } catch {}
+}
+function stopBuzz() {
+  if (!CAN_VIBRATE) return;
+  try { navigator.vibrate(0); } catch {}
+}
+function buzzBass(amp: number) {
+  // Punchy 808 slam + brief sub-rumble tail matching the ~0.28s bass decay
+  const slam = Math.round(135 + 75 * amp);
+  const tail = Math.round(45 + 45 * amp);
+  buzz([slam, 26, tail]);
+}
 function triggerFreeze() {
   S.manualFrostAt = S.fx;
-  if ("vibrate" in navigator) navigator.vibrate?.(12);
+  buzz(12);
 }
 let manualBassAt = -100;
 
@@ -329,11 +345,21 @@ function frame(dt: number) {
   dt = Math.min(dt, 0.1);
   S.fx += dt;
   // Tight 60fps PLL song clock locked cleanly to audio.currentTime (eliminates quantization step + beat drift)
+  const prevT = S.t;
   if (S.playing && !audio.paused) {
     const ct = audio.currentTime;
     const err = ct - S.t;
     if (Math.abs(err) > 0.05) S.t = ct;
     else S.t += dt + err * Math.min(1, dt * 15);
+    if (S.t < prevT - 0.15) { lastBuzzIdx = -1; stopBuzz(); }
+    for (let i = 0; i < BEAT_DROPS.length; i++) {
+      const [bt, amp] = BEAT_DROPS[i];
+      if (i !== lastBuzzIdx && S.t >= bt - 0.008 && prevT < bt + 0.08 && S.t < bt + 0.12) {
+        lastBuzzIdx = i;
+        buzzBass(amp);
+        break;
+      }
+    }
   }
   S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / (S.playing ? 0.25 : 0.9)));
   // inertia only after release; idle -> drift back to the director's framing (only while playing)
@@ -412,7 +438,7 @@ function burstAt(x: number, y: number) {
   ray.setFromCamera(ndc, camera);
   const hit = ray.intersectObject(stage.bench, false)[0];
   let p: THREE.Vector3 | null = hit ? new THREE.Vector3(hit.point.x, 0, hit.point.z) : null;
-  if (hit) manualBassAt = S.fx;
+  if (hit) { manualBassAt = S.fx; buzzBass(0.85); }
   if (!p) {
     p = new THREE.Vector3();
     if (!ray.ray.intersectPlane(ground, p) || p.distanceTo(camera.position) > 14) {
@@ -573,6 +599,8 @@ function stopAudio() {
   S.touched = true; // pausing leaves the camera exactly where it is
   S.playing = false;
   audio.pause();
+  stopBuzz();
+  lastBuzzIdx = -1;
   setPlayingUI(false);
 }
 let btnDown = false;
@@ -595,12 +623,15 @@ btn.addEventListener("pointerup", (e) => {
 btn.addEventListener("pointercancel", () => { if (btnDown) { btnDown = false; setPlayingUI(S.playing); } });
 btn.addEventListener("click", (e) => e.preventDefault());
 audio.addEventListener("ended", () => { stopAudio(); S.t = 0; });
-audio.addEventListener("pause", () => { if (S.playing && !audio.ended) { S.touched = true; S.playing = false; setPlayingUI(false); } });
+audio.addEventListener("pause", () => { stopBuzz(); if (S.playing && !audio.ended) { S.touched = true; S.playing = false; setPlayingUI(false); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopBuzz(); });
 
 function scrubTo(x: number) {
   const r = bar.getBoundingClientRect();
   const u = Math.min(1, Math.max(0, (x - r.left) / r.width));
   S.t = u * DURATION;
+  stopBuzz();
+  lastBuzzIdx = -1;
   if (S.playing) audio.currentTime = S.t;
   if (!(!S.playing && S.touched)) S.cx = S.cy = 0; // director re-settles (not while the user holds the camera)
   showUI();
