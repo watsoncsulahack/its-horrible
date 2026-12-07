@@ -31,8 +31,7 @@ export type TrailerHost = {
 type TouchDot = { x: number; y: number; hold?: number; ripple?: number };
 
 const TOTAL_DURATION = 66.0;
-const EXPORT_W = 1080;
-const EXPORT_H = 1920;
+type ExportPreset = { w: number; h: number };
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 const ease = (u: number) => {
@@ -61,7 +60,8 @@ export function createTrailer(host: TrailerHost) {
       <div class="trail-sub">act 1: uninterrupted · act 2: feature showcase</div>
       <div class="trail-actions">
         <button id="trailPlay" type="button">Watch Trailer</button>
-        <button id="trailRec" type="button">Record 9:16 (1080×1920)</button>
+        <button id="trailRec916" type="button">Record 9:16 (1080×1920)</button>
+        <button id="trailRec45" type="button">Record 4:5 (1080×1350)</button>
       </div>
     </div>
   `;
@@ -73,6 +73,8 @@ export function createTrailer(host: TrailerHost) {
 
   let active = false;
   let exporting = false;
+  let expW = 1080;
+  let expH = 1920;
   let clock = 0;
   let act2AudioStarted = false;
   let didTap1 = false;
@@ -117,19 +119,21 @@ export function createTrailer(host: TrailerHost) {
     capFade = 0;
   }
 
-  async function start(withRecord: boolean) {
+  async function start(preset: ExportPreset | null) {
     resetTimeline();
-    exporting = withRecord;
+    exporting = Boolean(preset);
+    expW = preset ? preset.w : 1080;
+    expH = preset ? preset.h : 1920;
     document.body.classList.add("trailer-on");
-    document.body.classList.toggle("trailer-export", withRecord);
+    document.body.classList.toggle("trailer-export", exporting);
     launcher.classList.add("hide");
     host.hideUI();
 
-    if (withRecord) {
-      host.setExportSize(EXPORT_W, EXPORT_H);
+    if (preset) {
+      host.setExportSize(expW, expH);
       compCanvas = document.createElement("canvas");
-      compCanvas.width = EXPORT_W;
-      compCanvas.height = EXPORT_H;
+      compCanvas.width = expW;
+      compCanvas.height = expH;
       compCtx = compCanvas.getContext("2d")!;
     } else {
       host.setExportSize(null, null);
@@ -140,7 +144,7 @@ export function createTrailer(host: TrailerHost) {
     audio.currentTime = 0;
     audio.volume = 1;
 
-    if (withRecord && typeof MediaRecorder !== "undefined") {
+    if (exporting && typeof MediaRecorder !== "undefined") {
       try {
         if (!recAudioCtx) {
           recAudioCtx = new AudioContext();
@@ -162,6 +166,8 @@ export function createTrailer(host: TrailerHost) {
         recorder.ondataavailable = (ev) => {
           if (ev.data.size > 0) recChunks.push(ev.data);
         };
+        const outW = expW;
+        const outH = expH;
         recorder.onstop = () => {
           const type = recMime || "video/webm";
           const ext = type.includes("mp4") ? "mp4" : "webm";
@@ -169,10 +175,10 @@ export function createTrailer(host: TrailerHost) {
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
           a.href = url;
-          a.download = `its-horrible-trailer-1080x1920.${ext}`;
+          a.download = `its-horrible-trailer-${outW}x${outH}.${ext}`;
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 10_000);
-          badge.textContent = "saved 1080×1920";
+          badge.textContent = `saved ${outW}×${outH}`;
           badge.classList.add("show");
           setTimeout(() => badge.classList.remove("show"), 3500);
         };
@@ -205,8 +211,9 @@ export function createTrailer(host: TrailerHost) {
     }
   }
 
-  launcher.querySelector("#trailPlay")!.addEventListener("click", () => void start(false));
-  launcher.querySelector("#trailRec")!.addEventListener("click", () => void start(true));
+  launcher.querySelector("#trailPlay")!.addEventListener("click", () => void start(null));
+  launcher.querySelector("#trailRec916")!.addEventListener("click", () => void start({ w: 1080, h: 1920 }));
+  launcher.querySelector("#trailRec45")!.addEventListener("click", () => void start({ w: 1080, h: 1350 }));
 
   function stopTrailer() {
     active = false;
@@ -336,18 +343,21 @@ export function createTrailer(host: TrailerHost) {
     // 46.8..51.4: Tap puddles & tap bench for manual bass pulse
     else if (clock < 51.4) {
       const p = (clock - 46.8) / 4.6;
+      const wide = host.getW() / Math.max(1, host.getH()) > 0.7;
+      const seatY = wide ? 0.59 : 0.55;
+      const backY = wide ? 0.52 : 0.50;
       caption = clock < 48.9 ? "tap puddles" : "tap bench · trigger bass";
       targetAlpha = clamp01(Math.min(p * 6, (1 - p) * 6));
       host.setState({ yaw: 0, pitch: 0, zoom: 1, dragging: false });
       if (clock >= 47.3 && !didTap1) { didTap1 = true; host.tapAt(0.32, 0.74); }
       if (clock >= 48.2 && !didTap2) { didTap2 = true; host.tapAt(0.69, 0.70); }
-      if (clock >= 49.2 && !didTap3) { didTap3 = true; host.tapAt(0.50, 0.55); }
-      if (clock >= 50.25 && !didTap4) { didTap4 = true; host.tapAt(0.46, 0.50); }
+      if (clock >= 49.2 && !didTap3) { didTap3 = true; host.tapAt(0.50, seatY); }
+      if (clock >= 50.25 && !didTap4) { didTap4 = true; host.tapAt(0.46, backY); }
       for (const [tHit, rx, ry] of [
         [47.3, 0.32, 0.74],
         [48.2, 0.69, 0.70],
-        [49.2, 0.50, 0.55],
-        [50.25, 0.46, 0.50],
+        [49.2, 0.50, seatY],
+        [50.25, 0.46, backY],
       ] as const) {
         const age = clock - tHit;
         if (age >= -0.06 && age < 0.55) {
@@ -449,9 +459,9 @@ export function createTrailer(host: TrailerHost) {
     },
     afterRender: () => {
       if (!active || !exporting || !compCtx) return;
-      compCtx.drawImage(host.glCanvas, 0, 0, EXPORT_W, EXPORT_H);
-      compCtx.drawImage(overlay, 0, 0, EXPORT_W, EXPORT_H);
-      // Bake active Act 1 lyric text directly onto the exported 1080x1920 video
+      compCtx.drawImage(host.glCanvas, 0, 0, expW, expH);
+      compCtx.drawImage(overlay, 0, 0, expW, expH);
+      // Bake active Act 1 lyric text directly onto the exported video
       const ly = host.getLyric();
       if (ly && host.getPlaying()) {
         compCtx.save();
@@ -461,7 +471,7 @@ export function createTrailer(host: TrailerHost) {
         compCtx.shadowColor = "rgba(0,0,0,0.72)";
         compCtx.shadowBlur = 14;
         compCtx.fillStyle = "rgba(240,236,228,0.92)";
-        compCtx.fillText(ly.toLowerCase(), EXPORT_W * 0.5, EXPORT_H - 135);
+        compCtx.fillText(ly.toLowerCase(), expW * 0.5, expH * 0.91);
         compCtx.restore();
       }
     },
