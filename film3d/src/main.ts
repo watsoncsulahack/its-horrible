@@ -106,7 +106,7 @@ async function boot() {
   const env = pm.fromEquirectangular(envSrc).texture;
   pm.dispose();
   const noise = makeNoiseTexture();
-  stage = new Stage({ bg, chair, env, noise }, { mobile: isTouch });
+  stage = new Stage({ bg, chair, env, noise }, { mobile: isTouch || Boolean(trailer?.isCapturing()) });
   stage.scene.environment = env;
   stage.scene.background = new THREE.Color(0x0b0d10);
   resize();
@@ -114,7 +114,7 @@ async function boot() {
   renderer.shadowMap.needsUpdate = true;
   document.body.classList.add("ready");
   showUI(3500);
-  if (!MANUAL) requestAnimationFrame(loop);
+  if (!MANUAL && !trailer?.isCapturing()) requestAnimationFrame(loop);
 }
 
 // ---------------- sizing + adaptive DPR ----------------
@@ -333,12 +333,16 @@ function frame(dt: number) {
   dt = Math.min(dt, 0.1);
   trailer?.beforeFrame(dt);
   S.fx += dt;
-  // Tight 60fps PLL song clock locked cleanly to audio.currentTime (eliminates quantization step + beat drift)
-  if (S.playing && !audio.paused) {
-    const ct = audio.currentTime;
-    const err = ct - S.t;
-    if (Math.abs(err) > 0.05) S.t = ct;
-    else S.t += dt + err * Math.min(1, dt * 15);
+  // Tight 60fps PLL song clock locked cleanly to audio.currentTime (or fixed-dt step during headless capture)
+  if (S.playing) {
+    if (trailer?.isCapturing()) {
+      S.t += dt;
+    } else if (!audio.paused) {
+      const ct = audio.currentTime;
+      const err = ct - S.t;
+      if (Math.abs(err) > 0.05) S.t = ct;
+      else S.t += dt + err * Math.min(1, dt * 15);
+    }
   }
   S.mix += ((S.playing ? 1 : 0) - S.mix) * (1 - Math.exp(-dt / (S.playing ? 0.25 : 0.9)));
   // inertia only after release; idle -> drift back to the director's framing (only while playing)
@@ -636,8 +640,6 @@ const trailer = IS_TRAILER
       getH: () => H,
       getAudio: () => audio,
       glCanvas: canvas,
-      getFx: () => S.fx,
-      getPhase: () => S.phase,
       getLyric: () => (S.playing ? shotAt(S.t).lyric || "" : ""),
       getPlaying: () => S.playing,
       setState: (p) => {
@@ -657,6 +659,7 @@ const trailer = IS_TRAILER
         exportSize = w && h ? { w, h } : null;
         resize();
       },
+      renderFrame: (dt) => frame(dt),
       tapAt: (nx, ny) => burstAt(nx * W, ny * H),
       triggerFreeze: () => triggerFreeze(),
       hideUI: () => { ui.classList.remove("show"); clearTimeout(uiTimer); },
