@@ -41,7 +41,7 @@ const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
  * Two-act Trailer controller activated via `?trailer=1`:
  *   Act 1 (0..41.2s): Uninterrupted song + director camera + lyrics + bass drops.
  *   Act 2 (41.2..66.0s): Choreographed showcase of every interactive gesture with clean 2D touch cues.
- * Provides live browser playback (`Play Trailer`), direct pre-rendered MP4 downloads (`5:4`, `16:9`, `4:5`),
+ * Provides live browser playback (`Play Trailer`), direct pre-rendered MP4 downloads (`5:4`, `16:9`),
  * and deterministic frame-stepping (`window.__trailerCapture`) for headless MP4 baking.
  */
 export function createTrailer(host: TrailerHost) {
@@ -59,6 +59,8 @@ export function createTrailer(host: TrailerHost) {
       <div class="trail-sub">act 1: uninterrupted · act 2: feature showcase</div>
       <div class="trail-actions">
         <button id="trailPlay" type="button">Play Trailer</button>
+        <a class="trail-dl" href="/trailer-5x4.mp4" download="its-horrible-trailer-5x4.mp4">Download 5:4 MP4 (900×720)</a>
+        <a class="trail-dl" href="/trailer-16x9.mp4" download="its-horrible-trailer-16x9.mp4">Download 16:9 MP4 (1280×720)</a>
       </div>
     </div>
   `;
