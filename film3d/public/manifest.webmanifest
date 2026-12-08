@@ -1,8 +1,16 @@
 {
-  "name": "it's horrible — 3D",
-  "short_name": "it's horrible",
+  "name": "It's Horrible — Interactive 3D Music Video by Allan Rojas",
+  "short_name": "It's Horrible",
+  "description": "An interactive 3D music video for \"It's Horrible\" by Allan Rojas. Drag to look around the rainy street, touch the road, or let the song play.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b0d10",
-  "theme_color": "#0b0d10"
+  "theme_color": "#0b0d10",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
 }

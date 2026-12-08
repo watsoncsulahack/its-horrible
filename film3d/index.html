@@ -2,15 +2,40 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-<link rel="icon" href="data:," />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>It's Horrible — Interactive 3D Music Video by Allan Rojas</title>
+<meta name="description" content="An interactive 3D music video for &quot;It's Horrible&quot; by Allan Rojas. Look around the rainy street, touch the road, or let the song play. Original song and lyrics on Suno." />
+<meta name="author" content="Allan Rojas" />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://its-horrible.vercel.app/" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <meta name="theme-color" content="#0b0d10" />
+<meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <link rel="manifest" href="/manifest.webmanifest" />
-<title>it's horrible — 3D</title>
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="It's Horrible" />
+<meta property="og:url" content="https://its-horrible.vercel.app/" />
+<meta property="og:title" content="It's Horrible — Interactive 3D Music Video by Allan Rojas" />
+<meta property="og:description" content="An interactive 3D music video for &quot;It's Horrible&quot; by Allan Rojas. Look around the rainy street, touch the road, or let the song play." />
+<meta property="og:image" content="https://its-horrible.vercel.app/og.jpg" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="Rainy street scene from the interactive 3D music video It's Horrible by Allan Rojas" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="It's Horrible — Interactive 3D Music Video by Allan Rojas" />
+<meta name="twitter:description" content="An interactive 3D music video for &quot;It's Horrible&quot; by Allan Rojas. Look around the rainy street, touch the road, or let the song play." />
+<meta name="twitter:image" content="https://its-horrible.vercel.app/og.jpg" />
+<meta name="twitter:image:alt" content="Rainy street scene from the interactive 3D music video It's Horrible by Allan Rojas" />
+<link rel="me" href="https://suno.com/s/SImhHdZnZWYf4rsR" />
+<link rel="me" href="https://youtube.com/shorts/5ZQYORsu98w?is=Mb3UJq_wr_TjmouK" />
+<link rel="me" href="https://www.instagram.com/share/BAc3t2BUBx" />
 <style>
   html, body { margin: 0; height: 100%; background: #0b0d10; overflow: hidden; overscroll-behavior: none; }
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; font-family: ui-sans-serif, -apple-system, system-ui, sans-serif; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .sr-only:focus-within { position: fixed; top: 12px; left: 12px; z-index: 50; width: auto; height: auto; margin: 0; padding: 10px 14px; overflow: visible; clip: auto; white-space: normal; border-radius: 10px; background: rgba(16,19,24,.92); color: #f0ece4; font-size: 13px; border: 1px solid rgba(255,255,255,.2); }
+  .sr-only:focus-within a { color: #e2b15c; margin-right: 10px; }
   #stage { position: fixed; inset: 0; width: 100vw; height: 100dvh; touch-action: none; }
   #gl { width: 100%; height: 100%; display: block; opacity: 0; transition: opacity .6s ease; }
   body.ready #gl { opacity: 1; }
@@ -22,10 +47,11 @@
   @media (orientation: landscape) and (max-height: 500px) { #lyric { bottom: calc(58px + env(safe-area-inset-bottom)); font-size: 16px; } }
   #ui { position: fixed; left: 0; right: 0; bottom: 0; padding: 0 18px calc(18px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 14px;
     opacity: 0; transition: opacity .45s ease; pointer-events: none; }
-  #ui.show { opacity: 1; pointer-events: auto; transition-duration: .12s; }
+  #ui.show, #ui:focus-within { opacity: 1; pointer-events: auto; transition-duration: .12s; }
   #play { width: 44px; height: 44px; flex: none; border-radius: 50%; border: 1px solid rgba(255,255,255,.16); background: rgba(20,22,26,.28);
     -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); display: grid; place-items: center; padding: 0; cursor: pointer; touch-action: none; color: rgba(240,240,240,.85); }
   #play:active { transform: scale(.94); }
+  #play:focus-visible, #bar:focus-visible { outline: 2px solid #f0ece4; outline-offset: 3px; border-radius: 999px; }
   #play svg { width: 16px; height: 16px; }
   #play .pause { display: none; } #play.on .pause { display: block; } #play.on .tri { display: none; }
   #bar { flex: 1; height: 28px; position: relative; cursor: pointer; touch-action: none; }
@@ -50,16 +76,33 @@
 </style>
 </head>
 <body>
-  <div id="stage"><canvas id="gl"></canvas></div>
-  <div id="lyric"></div>
-  <div id="ui">
-    <button id="play" aria-label="Play">
-      <svg class="tri" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>
-      <svg class="pause" viewBox="0 0 16 16"><rect x="4" y="3" width="2.6" height="10" rx=".8" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx=".8" fill="currentColor"/></svg>
-    </button>
-    <div id="bar" aria-label="Seek"><div id="fill"></div></div>
-  </div>
-  <audio id="song" playsinline preload="auto"></audio>
+  <main>
+    <div class="sr-only">
+      <h1>It's Horrible — Interactive 3D Music Video by Allan Rojas</h1>
+      <p>
+        An interactive WebGL 3D music video experience for the song &ldquo;It's Horrible&rdquo; by Allan Rojas.
+        Drag to look around the rainy street, touch the road to ripple the scene, or press Play to watch the directed cut.
+      </p>
+      <nav aria-label="Related links">
+        <a href="https://suno.com/s/SImhHdZnZWYf4rsR" rel="noopener noreferrer">Original Song &amp; Lyrics on Suno</a>
+        <a href="https://youtube.com/shorts/5ZQYORsu98w?is=Mb3UJq_wr_TjmouK" rel="noopener noreferrer">Watch on YouTube Shorts</a>
+        <a href="https://www.instagram.com/share/BAc3t2BUBx" rel="noopener noreferrer">Watch on Instagram</a>
+      </nav>
+    </div>
+    <div id="stage"><canvas id="gl" role="img" aria-label="Interactive 3D rainy street scene for It's Horrible"></canvas></div>
+    <div id="lyric" aria-live="polite"></div>
+    <div id="ui">
+      <button id="play" type="button" aria-label="Play">
+        <svg class="tri" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>
+        <svg class="pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="2.6" height="10" rx=".8" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx=".8" fill="currentColor"/></svg>
+      </button>
+      <div id="bar" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0:00 / 0:41"><div id="fill"></div></div>
+    </div>
+    <audio id="song" playsinline preload="auto"></audio>
+    <noscript>
+      <p>It's Horrible — Interactive 3D Music Video by Allan Rojas. Enable JavaScript and WebGL to explore the 3D scene, or listen to the original song and read the lyrics on <a href="https://suno.com/s/SImhHdZnZWYf4rsR">Suno</a>, <a href="https://youtube.com/shorts/5ZQYORsu98w?is=Mb3UJq_wr_TjmouK">YouTube Shorts</a>, or <a href="https://www.instagram.com/share/BAc3t2BUBx">Instagram</a>.</p>
+    </noscript>
+  </main>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

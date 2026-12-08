@@ -603,27 +603,68 @@ btn.addEventListener("pointerup", (e) => {
   if (btnDown) { btnDown = false; startAudio(); }
 });
 btn.addEventListener("pointercancel", () => { if (btnDown) { btnDown = false; setPlayingUI(S.playing); } });
-btn.addEventListener("click", (e) => e.preventDefault());
+btn.addEventListener("click", (e) => {
+  e.preventDefault();
+  if (e.detail === 0) {
+    showUI();
+    if (S.playing) stopAudio();
+    else startAudio();
+  }
+});
 audio.addEventListener("ended", () => { stopAudio(); S.t = 0; });
 audio.addEventListener("pause", () => { if (S.playing && !audio.ended) { S.touched = true; S.playing = false; setPlayingUI(false); } });
 
-function scrubTo(x: number) {
-  const r = bar.getBoundingClientRect();
-  const u = Math.min(1, Math.max(0, (x - r.left) / r.width));
-  S.t = u * DURATION;
+function seekRatio(u: number) {
+  const clamped = Math.min(1, Math.max(0, u));
+  S.t = clamped * DURATION;
   if (S.playing) audio.currentTime = S.t;
   if (!(!S.playing && S.touched)) S.cx = S.cy = 0; // director re-settles (not while the user holds the camera)
   showUI();
+}
+function scrubTo(x: number) {
+  const r = bar.getBoundingClientRect();
+  seekRatio((x - r.left) / r.width);
 }
 let scrubbing = false;
 bar.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); scrubbing = true; bar.setPointerCapture(e.pointerId); scrubTo(e.clientX); }, { passive: false });
 bar.addEventListener("pointermove", (e) => { if (scrubbing) scrubTo(e.clientX); });
 bar.addEventListener("pointerup", () => { scrubbing = false; });
 bar.addEventListener("pointercancel", () => { scrubbing = false; });
+bar.addEventListener("keydown", (e) => {
+  let nextT: number | null = null;
+  if (e.key === "ArrowLeft" || e.key === "ArrowDown") nextT = S.t - 2;
+  else if (e.key === "ArrowRight" || e.key === "ArrowUp") nextT = S.t + 2;
+  else if (e.key === "PageDown") nextT = S.t - 5;
+  else if (e.key === "PageUp") nextT = S.t + 5;
+  else if (e.key === "Home") nextT = 0;
+  else if (e.key === "End") nextT = DURATION;
+  if (nextT === null) return;
+  e.preventDefault();
+  seekRatio(nextT / DURATION);
+});
+ui.addEventListener("focusin", () => showUI(4000));
 
+function formatTime(sec: number) {
+  const s = Math.max(0, Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+const totalText = formatTime(DURATION);
+let lastPct = -1;
+let lastSec = -1;
 let lastLyric = "";
 function updateUI() {
-  fill.style.transform = `scaleX(${(S.t / DURATION).toFixed(4)})`;
+  const ratio = S.t / DURATION;
+  fill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+  const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
+  if (pct !== lastPct) {
+    lastPct = pct;
+    bar.setAttribute("aria-valuenow", String(pct));
+  }
+  const sec = Math.round(S.t);
+  if (sec !== lastSec) {
+    lastSec = sec;
+    bar.setAttribute("aria-valuetext", `${formatTime(S.t)} / ${totalText}`);
+  }
   const ly = shotAt(S.t).lyric || "";
   if (ly !== lastLyric) {
     lastLyric = ly;
