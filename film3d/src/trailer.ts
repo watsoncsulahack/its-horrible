@@ -41,7 +41,7 @@ const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
  * Two-act Trailer controller activated via `?trailer=1`:
  *   Act 1 (0..41.2s): Uninterrupted song + director camera + lyrics + bass drops.
  *   Act 2 (41.2..66.0s): Choreographed showcase of every interactive gesture with clean 2D touch cues.
- * Provides live browser playback (`Play Trailer`), direct pre-rendered MP4 downloads (`5:4`, `16:9`),
+ * Provides live browser playback (`Play Trailer`), direct pre-rendered MP4 downloads (`5:4`, `16:9`, `9:16`),
  * and deterministic frame-stepping (`window.__trailerCapture`) for headless MP4 baking.
  */
 export function createTrailer(host: TrailerHost) {
@@ -61,6 +61,7 @@ export function createTrailer(host: TrailerHost) {
         <button id="trailPlay" type="button">Play Trailer</button>
         <a class="trail-dl" href="/trailer-5x4.mp4" download="its-horrible-trailer-5x4.mp4">Download 5:4 MP4 (900×720)</a>
         <a class="trail-dl" href="/trailer-16x9.mp4" download="its-horrible-trailer-16x9.mp4">Download 16:9 MP4 (1280×720)</a>
+        <a class="trail-dl" href="/trailer-9x16.mp4" download="its-horrible-trailer-9x16.mp4">Download 9:16 MP4 (720×1280 · Shorts)</a>
       </div>
     </div>
   `;
@@ -184,7 +185,7 @@ export function createTrailer(host: TrailerHost) {
       ctx.shadowColor = "rgba(0,0,0,0.75)";
       ctx.shadowBlur = 14 * sc;
       ctx.fillStyle = `rgba(240,236,228,${(capAlpha * 0.92).toFixed(3)})`;
-      ctx.fillText(caption, w * 0.5, h * 0.875);
+      ctx.fillText(caption, w * 0.5, h * 0.875, w * 0.90);
       ctx.restore();
     }
   }
@@ -406,7 +407,7 @@ export function createTrailer(host: TrailerHost) {
         compCtx.shadowColor = "rgba(0,0,0,0.72)";
         compCtx.shadowBlur = 14;
         compCtx.fillStyle = "rgba(240,236,228,0.92)";
-        compCtx.fillText(ly.toLowerCase(), capW * 0.5, capH * 0.90);
+        compCtx.fillText(ly.toLowerCase(), capW * 0.5, capH * 0.90, capW * 0.90);
         compCtx.restore();
       }
     },
